@@ -33,7 +33,6 @@ import {
   localAdminLogout,
   localChangeAdminPassword,
   localCreateStudentProfile,
-  localDailyCheckIn,
   localDeleteNote,
   localGetAdminSession,
   localGetCurrentStudent,
@@ -178,7 +177,7 @@ interface AppContextValue {
   logout: () => Promise<void>;
   updateUserProfile: (
     patch: Partial<
-      Pick<UserProfile, 'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes' | 'activeBorder'>
+      Pick<UserProfile, 'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes'>
     >
   ) => Promise<void>;
   toggleLessonComplete: (lesson: LessonItem, completed: boolean) => Promise<void>;
@@ -187,17 +186,15 @@ interface AppContextValue {
   saveNote: (note: { noteId?: string; lessonId?: string; subjectId?: string; title: string; content: string }) => Promise<void>;
   deleteNote: (noteId: string) => Promise<void>;
   recordQuizAttempt: (quizId: string, lessonId: string, score: number, totalQuestions: number) => Promise<void>;
-  dailyCheckIn: () => Promise<{
-    checkedInToday: boolean;
-    alreadyCheckedIn: boolean;
-    newlyUnlocked: { badges: string[]; trophies: string[] };
-  } | null>;
   studentModalOpen: boolean;
   studentModalTab: 'create' | 'unlock';
   openStudentModal: (tab?: 'create' | 'unlock') => void;
   closeStudentModal: () => void;
   preferredGroup: AcademicGroup | null;
   setPreferredGroup: (group: AcademicGroup | null) => void;
+  activeClassId: string | null;
+  activeClass: ClassItem | undefined;
+  switchStudentClass: (classId: string, group?: AcademicGroup | null) => Promise<void>;
   onboardingPrefs: OnboardingPreferences | null;
   onboardingDone: boolean;
   onboardingOpen: boolean;
@@ -1480,6 +1477,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setBookmarks(bundle.bookmarks);
       setNotes(bundle.notes);
       setQuizAttempts(bundle.quizAttempts);
+      if (bundle.profile?.classId) {
+        const isSenior = bundle.profile.classId === 'class-9' || bundle.profile.classId === 'class-10';
+        setOnboardingPrefs((prev) => {
+          const next: OnboardingPreferences = {
+            fullName: bundle.profile.fullName || prev?.fullName || '',
+            classId: bundle.profile.classId,
+            preferredGroup: isSenior ? (prev?.preferredGroup ?? preferredGroup ?? null) : null,
+          };
+          try {
+            localStorage.setItem(ONBOARDING_PREFS_STORAGE_KEY, JSON.stringify(next));
+            localStorage.setItem(ONBOARDING_DONE_STORAGE_KEY, '1');
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        setOnboardingDone(true);
+        if (!isSenior) {
+          setPreferredGroupState(null);
+          try {
+            localStorage.removeItem(PREFERRED_GROUP_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+        }
+      }
       if (bundle.profile?.preferredLanguage) {
         setLanguageState(bundle.profile.preferredLanguage);
         localStorage.setItem('asa_lang', bundle.profile.preferredLanguage);
@@ -1487,7 +1510,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return { profile: bundle.profile };
     },
-    []
+    [preferredGroup]
   );
 
   const unlockStudentProfile = useCallback(async (password: string) => {
@@ -1541,6 +1564,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setBookmarks(bundle.bookmarks);
     setNotes(bundle.notes);
     setQuizAttempts(bundle.quizAttempts);
+    if (bundle.profile?.classId) {
+      const isSenior = bundle.profile.classId === 'class-9' || bundle.profile.classId === 'class-10';
+      setOnboardingPrefs((prev) => {
+        const next: OnboardingPreferences = {
+          fullName: bundle.profile.fullName || prev?.fullName || '',
+          classId: bundle.profile.classId,
+          preferredGroup: isSenior ? (prev?.preferredGroup ?? preferredGroup ?? null) : null,
+        };
+        try {
+          localStorage.setItem(ONBOARDING_PREFS_STORAGE_KEY, JSON.stringify(next));
+          localStorage.setItem(ONBOARDING_DONE_STORAGE_KEY, '1');
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      setOnboardingDone(true);
+    }
     if (bundle.profile?.preferredLanguage) {
       setLanguageState(bundle.profile.preferredLanguage);
       localStorage.setItem('asa_lang', bundle.profile.preferredLanguage);
@@ -1550,7 +1591,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setThemeState(bundle.profile.preferredTheme);
     }
     return { profile: bundle.profile };
-  }, []);
+  }, [preferredGroup]);
 
   const loginAdminWithPassword = useCallback(async (password: string) => {
     const cleanPassword = password.trim();
@@ -1767,7 +1808,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateUserProfile = useCallback(
     async (
       patch: Partial<
-        Pick<UserProfile, 'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes' | 'activeBorder'>
+        Pick<UserProfile, 'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes'>
       >
     ) => {
       if (!userProfile?.uid && !firebaseUser?.uid) throw new Error('Unlock your student profile first.');
@@ -1786,6 +1827,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev));
       }
+      if (patch.classId) {
+        const nextClassId = patch.classId;
+        const isSenior = nextClassId === 'class-9' || nextClassId === 'class-10';
+        setOnboardingPrefs((prev) => {
+          const next: OnboardingPreferences = {
+            fullName: patch.fullName || prev?.fullName || userProfile?.fullName || '',
+            classId: nextClassId,
+            preferredGroup: isSenior ? (prev?.preferredGroup ?? preferredGroup ?? null) : null,
+          };
+          try {
+            localStorage.setItem(ONBOARDING_PREFS_STORAGE_KEY, JSON.stringify(next));
+            localStorage.setItem(ONBOARDING_DONE_STORAGE_KEY, '1');
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        if (!isSenior) {
+          setPreferredGroupState(null);
+          try {
+            localStorage.removeItem(PREFERRED_GROUP_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+        }
+      }
       if (patch.preferredLanguage) {
         setLanguageState(patch.preferredLanguage);
         localStorage.setItem('asa_lang', patch.preferredLanguage);
@@ -1802,7 +1869,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
     },
-    [userProfile?.uid, firebaseUser?.uid]
+    [userProfile?.uid, userProfile?.fullName, firebaseUser?.uid, preferredGroup]
   );
 
   const recordLessonView = useCallback(
@@ -2095,55 +2162,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [userProfile?.uid, firebaseUser?.uid]
   );
 
-  const dailyCheckIn = useCallback(async () => {
-    const uid = userProfile?.uid || firebaseUser?.uid;
-    if (!uid) return null;
-    try {
-      const res = await safeJsonFetch<{
-        profile?: UserProfile;
-        checkedInToday?: boolean;
-        alreadyCheckedIn?: boolean;
-        newlyUnlocked?: { badges: string[]; trophies: string[] };
-      }>('/api/student/learning/daily-checkin', {
-        method: 'POST',
-        headers: getStudentAuthHeaders(),
-        credentials: 'include',
-      });
-      if (res.ok && res.data) {
-        if (res.data.profile) {
-          setUserProfile(res.data.profile);
-          void localMirrorStudentState({ profile: res.data.profile });
-        }
-        return {
-          checkedInToday: Boolean(res.data.checkedInToday),
-          alreadyCheckedIn: Boolean(res.data.alreadyCheckedIn),
-          newlyUnlocked: res.data.newlyUnlocked || { badges: [], trophies: [] },
-        };
-      }
-      const localRes = localDailyCheckIn();
-      if (localRes) {
-        setUserProfile(localRes.profile);
-        return {
-          checkedInToday: localRes.checkedInToday,
-          alreadyCheckedIn: localRes.alreadyCheckedIn,
-          newlyUnlocked: localRes.newlyUnlocked,
-        };
-      }
-      return null;
-    } catch {
-      const localRes = localDailyCheckIn();
-      if (localRes) {
-        setUserProfile(localRes.profile);
-        return {
-          checkedInToday: localRes.checkedInToday,
-          alreadyCheckedIn: localRes.alreadyCheckedIn,
-          newlyUnlocked: localRes.newlyUnlocked,
-        };
-      }
-      return null;
-    }
-  }, [userProfile?.uid, firebaseUser?.uid]);
-
   const setPreferredGroup = useCallback((group: AcademicGroup | null) => {
     setPreferredGroupState(group);
     try {
@@ -2270,6 +2288,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAiDrawerOpen(true);
   }, []);
 
+  const activeClassId = useMemo<string | null>(() => {
+    const raw = userProfile?.classId || onboardingPrefs?.classId || null;
+    if (!raw) return null;
+    return classes.some((c) => c.classId === raw) ? raw : classes[0]?.classId || raw;
+  }, [userProfile?.classId, onboardingPrefs?.classId, classes]);
+
+  const activeClass = useMemo(
+    () => (activeClassId ? classes.find((c) => c.classId === activeClassId) : undefined),
+    [classes, activeClassId]
+  );
+
+  const switchStudentClass = useCallback(
+    async (classId: string, group?: AcademicGroup | null) => {
+      const targetClassId = classId || 'class-9';
+      const isSenior = targetClassId === 'class-9' || targetClassId === 'class-10';
+      const resolvedGroup: AcademicGroup | null = isSenior
+        ? group !== undefined
+          ? group
+          : preferredGroup || onboardingPrefs?.preferredGroup || 'science'
+        : null;
+
+      const prefs: OnboardingPreferences = {
+        fullName: userProfile?.fullName || onboardingPrefs?.fullName || 'Student',
+        classId: targetClassId,
+        preferredGroup: resolvedGroup,
+      };
+      setOnboardingPrefs(prefs);
+      setPreferredGroupState(resolvedGroup);
+      setOnboardingDone(true);
+      try {
+        localStorage.setItem(ONBOARDING_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+        localStorage.setItem(ONBOARDING_DONE_STORAGE_KEY, '1');
+        if (resolvedGroup) {
+          localStorage.setItem(PREFERRED_GROUP_STORAGE_KEY, resolvedGroup);
+        } else {
+          localStorage.removeItem(PREFERRED_GROUP_STORAGE_KEY);
+        }
+      } catch {
+        // ignore
+      }
+
+      if (userProfile || firebaseUser) {
+        await updateUserProfile({ classId: targetClassId }).catch(() => {});
+      }
+    },
+    [preferredGroup, onboardingPrefs, userProfile, firebaseUser, updateUserProfile]
+  );
+
   const value: AppContextValue = {
     firebaseUser,
     userProfile,
@@ -2324,13 +2390,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveNote,
     deleteNote,
     recordQuizAttempt,
-    dailyCheckIn,
     studentModalOpen,
     studentModalTab,
     openStudentModal,
     closeStudentModal,
     preferredGroup,
     setPreferredGroup,
+    activeClassId,
+    activeClass,
+    switchStudentClass,
     onboardingPrefs,
     onboardingDone,
     onboardingOpen,

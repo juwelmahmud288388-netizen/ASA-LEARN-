@@ -49,36 +49,10 @@ export interface UserProfile {
   role: UserRole;
   accountStatus: AccountStatus;
   dailyGoalMinutes?: number;
-  streakDays?: number;
-  lastActiveDate?: string;
-  streakHistory?: string[];
-  xp?: number;
-  likesCount?: number;
-  badges?: string[];
-  trophies?: string[];
-  activeBorder?: string;
-  unlockedBorders?: string[];
   phoneNumber?: string;
   email?: string;
   createdAt: unknown;
   updatedAt: unknown;
-}
-
-export interface StudentPublicProfile {
-  uid: string;
-  studentId: string;
-  fullName: string;
-  classId: string;
-  streakDays: number;
-  xp: number;
-  completedLessonsCount: number;
-  quizScoreTotal: number;
-  likesCount: number;
-  likedByMe: boolean;
-  badges: string[];
-  trophies: string[];
-  activeBorder: string;
-  unlockedBorders: string[];
 }
 
 export interface ClassItem {

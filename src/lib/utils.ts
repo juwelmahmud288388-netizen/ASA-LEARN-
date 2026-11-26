@@ -1,4 +1,5 @@
 export const HERO_WORKSPACE_IMAGE = '/assets/images/hero_learning_workspace_1794668388489.jpg';
+export const HERO_BANNER_VIDEO_PATH = '/assets/aistudio/Hero_video_for_website_banner_99e50a3c_bb84299c.mp4';
 
 export function extractYouTubeId(url: string): string | null {
   if (!url) return null;

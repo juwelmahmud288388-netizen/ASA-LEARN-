@@ -14,7 +14,6 @@ import {
   Eye,
   EyeOff,
   FileText,
-  Flame,
   FolderPlus,
   Image,
   KeyRound,
@@ -106,6 +105,7 @@ export const AdminDashboard: React.FC = () => {
     classes,
     subjects,
     chapters,
+    topics,
     lessons,
     resources,
     quizzes,
@@ -202,6 +202,10 @@ export const AdminDashboard: React.FC = () => {
   const [isAddingNewChapter, setIsAddingNewChapter] = useState(false);
   const [newChapterTitle, setNewChapterTitle] = useState('');
   const [newChapterTitleBn, setNewChapterTitleBn] = useState('');
+  const [vidTopicId, setVidTopicId] = useState('');
+  const [isAddingNewTopic, setIsAddingNewTopic] = useState(false);
+  const [newTopicTitle, setNewTopicTitle] = useState('');
+  const [newTopicTitleBn, setNewTopicTitleBn] = useState('');
   const [oneShotTag, setOneShotTag] = useState('Exam Night Special');
   const [vidCategory, setVidCategory] = useState<LessonCategory>('basic_to_pro');
   const [vidDifficulty, setVidDifficulty] = useState<DifficultyLevel>('intermediate');
@@ -266,6 +270,22 @@ export const AdminDashboard: React.FC = () => {
     }
   }, [chaptersForVidSubject, vidChapterId]);
 
+  const topicsForVidSubject = useMemo(
+    () =>
+      topics.filter(
+        (tp) =>
+          tp.subjectId === vidSubjectId &&
+          (!vidChapterId || tp.chapterId === vidChapterId || tp.chapterId === 'general')
+      ),
+    [topics, vidSubjectId, vidChapterId]
+  );
+
+  useEffect(() => {
+    if (vidTopicId && !topicsForVidSubject.some((tp) => tp.topicId === vidTopicId)) {
+      setVidTopicId('');
+    }
+  }, [topicsForVidSubject, vidTopicId]);
+
   const lessonsForVidSubject = useMemo(
     () => lessons.filter((l) => l.subjectId === vidSubjectId),
     [lessons, vidSubjectId]
@@ -328,9 +348,7 @@ export const AdminDashboard: React.FC = () => {
               preferredLanguage: d.preferredLanguage === 'en' ? 'en' : 'bn',
               role: 'student',
               accountStatus: d.accountStatus === 'suspended' ? 'suspended' : 'active',
-              streakDays: Number(d.streakDays ?? 1),
-              xp: Number(d.xp ?? 50),
-              likesCount: Number(d.likesCount ?? 0),
+              dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
               completedLessonsCount: 0,
               quizAttemptsCount: 0,
               createdAt: String(d.createdAt || ''),
@@ -338,7 +356,7 @@ export const AdminDashboard: React.FC = () => {
             });
           });
           mergedStudents = Array.from(byUid.values()).sort(
-            (a, b) => Number(b.xp || 0) - Number(a.xp || 0) || Number(b.streakDays || 0) - Number(a.streakDays || 0)
+            (a, b) => Number(b.completedLessonsCount || 0) - Number(a.completedLessonsCount || 0) || a.fullName.localeCompare(b.fullName)
           );
         } catch {
           // Non-blocking Firestore student read
@@ -693,6 +711,9 @@ export const AdminDashboard: React.FC = () => {
     setNewChapterTitle('');
     setNewChapterTitleBn('');
     setIsAddingNewChapter(false);
+    setNewTopicTitle('');
+    setNewTopicTitleBn('');
+    setIsAddingNewTopic(false);
   };
 
   const startEditLesson = (l: LessonItem) => {
@@ -702,6 +723,8 @@ export const AdminDashboard: React.FC = () => {
     setVidSubjectId(l.subjectId);
     setVidChapterId(l.chapterId === 'general' ? '' : l.chapterId);
     setIsAddingNewChapter(false);
+    setVidTopicId(l.topicId === 'general' ? '' : l.topicId);
+    setIsAddingNewTopic(false);
     setVidCategory(l.category === 'one_shot' ? 'one_shot' : 'basic_to_pro');
     setVidTitle(l.title);
     setVidTitleBn(l.titleBn || '');
@@ -739,6 +762,25 @@ export const AdminDashboard: React.FC = () => {
         targetChapterId = 'general';
       }
 
+      let targetTopicId = vidTopicId || 'general';
+      if (vidCategory !== 'one_shot' && isAddingNewTopic && newTopicTitle.trim()) {
+        targetTopicId = createClientId('top');
+        await saveContentItem('topics', 'topicId', {
+          topicId: targetTopicId,
+          classId: vidClassId,
+          subjectId: vidSubjectId,
+          chapterId: targetChapterId,
+          title: newTopicTitle.trim(),
+          titleBn: newTopicTitleBn.trim() || newTopicTitle.trim(),
+          description: '',
+          descriptionBn: '',
+          order: topicsForVidSubject.length + 1,
+          status: 'published',
+        });
+      } else if (vidCategory === 'one_shot') {
+        targetTopicId = 'general';
+      }
+
       const lessonId = editingLessonId || createClientId('les');
       const existingLesson = editingLessonId ? lessons.find((l) => l.lessonId === editingLessonId) : undefined;
       const finalTitle = vidTitle.trim();
@@ -748,7 +790,7 @@ export const AdminDashboard: React.FC = () => {
         classId: vidClassId,
         subjectId: vidSubjectId,
         chapterId: targetChapterId,
-        topicId: existingLesson?.topicId || 'general',
+        topicId: targetTopicId,
         category: vidCategory || 'basic_to_pro',
         title: finalTitle,
         titleBn: vidTitleBn.trim() || finalTitle,
@@ -786,6 +828,9 @@ export const AdminDashboard: React.FC = () => {
       resetLessonForm();
       if (targetChapterId !== 'general') {
         setVidChapterId(targetChapterId);
+      }
+      if (targetTopicId !== 'general') {
+        setVidTopicId(targetTopicId);
       }
       notify(
         wasEdit
@@ -1480,7 +1525,7 @@ export const AdminDashboard: React.FC = () => {
       notify(
         language === 'bn'
           ? `${stu.fullName} (${stu.studentId}) কে Firebase থেকে স্থায়ীভাবে সরানো হয়েছে।`
-          : `Removed ${stu.fullName} (${stu.studentId}) from Firebase, students & leaderboard.`
+          : `Removed ${stu.fullName} (${stu.studentId}) from Firebase and student records.`
       );
       void loadAdminExtras();
     } catch (err) {
@@ -1818,7 +1863,7 @@ export const AdminDashboard: React.FC = () => {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2 text-xs font-semibold text-[#172554] hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
                   >
                     <Users className="h-3.5 w-3.5" />
-                    <span>{language === 'bn' ? 'শিক্ষার্থী ও XP' : 'Students & XP'}</span>
+                    <span>{language === 'bn' ? 'শিক্ষার্থীরা' : 'Students'}</span>
                   </button>
                   <button
                     type="button"
@@ -2069,19 +2114,19 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
-              {/* Registered Students Tracker (XP, Streaks & Firebase Remove/Kick) */}
+              {/* Registered Students Tracker (Firebase Control) */}
               <div className="glass-surface rounded-3xl p-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="font-display text-base font-bold text-[#172033] dark:text-white">
                       {language === 'bn'
-                        ? `নিবন্ধিত শিক্ষার্থী ট্র্যাকিং ও Firebase নিয়ন্ত্রণ (${students.length})`
-                        : `Registered Students — XP, Streaks & Firebase Control (${students.length})`}
+                        ? `নিবন্ধিত শিক্ষার্থী ও Firebase নিয়ন্ত্রণ (${students.length})`
+                        : `Registered Students & Firebase Control (${students.length})`}
                     </h3>
                     <p className="text-xs text-[#64748B] dark:text-slate-400">
                       {language === 'bn'
-                        ? 'শিক্ষার্থীদের মোট XP, দৈনিক স্ট্রিক দেখুন এবং অবাঞ্ছিত অ্যাকাউন্ট সরাসরি Remove / Kick করুন'
-                        : 'Track student XP and daily streaks, or remove/kick specific student records from Firebase.'}
+                        ? 'শিক্ষার্থীদের পাঠ অগ্রগতি দেখুন এবং প্রয়োজনে অ্যাকাউন্ট নিয়ন্ত্রণ করুন'
+                        : 'Track student lesson progress or manage student records in Firebase.'}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -2111,8 +2156,7 @@ export const AdminDashboard: React.FC = () => {
                         <th className="py-2 pr-3">Student ID</th>
                         <th className="py-2 pr-3">Name</th>
                         <th className="py-2 pr-3">Class</th>
-                        <th className="py-2 pr-3">XP</th>
-                        <th className="py-2 pr-3">Streak</th>
+                        <th className="py-2 pr-3">Lessons</th>
                         <th className="py-2 pr-3">Status</th>
                         <th className="py-2">Action</th>
                       </tr>
@@ -2125,17 +2169,7 @@ export const AdminDashboard: React.FC = () => {
                           </td>
                           <td className="py-2.5 pr-3 font-medium text-[#172033] dark:text-white">{s.fullName}</td>
                           <td className="py-2.5 pr-3">{s.classId}</td>
-                          <td className="py-2.5 pr-3">
-                            <span className="inline-flex items-center rounded-md bg-[#E7F5FF] px-2 py-0.5 font-mono-nums text-[11px] font-bold text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
-                              {s.xp ?? 0} XP
-                            </span>
-                          </td>
-                          <td className="py-2.5 pr-3">
-                            <span className="inline-flex items-center gap-1 font-mono-nums text-[11px] font-bold text-orange-600 dark:text-amber-300">
-                              <Flame className="h-3.5 w-3.5 fill-current" />
-                              {s.streakDays ?? 0}d
-                            </span>
-                          </td>
+                          <td className="py-2.5 pr-3 font-mono-nums">{s.completedLessonsCount ?? 0}</td>
                           <td className="py-2.5 pr-3">
                             <span
                               className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
@@ -2366,11 +2400,72 @@ export const AdminDashboard: React.FC = () => {
                           />
                         </div>
                       )}
+
+                      {/* Inline Section / Topic Picker (e.g. গদ্য, পদ্য, সহপাঠ) */}
+                      <div className="border-t border-[#172554]/10 pt-3 dark:border-white/10">
+                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                          <label className="text-[11px] font-bold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
+                            {language === 'bn'
+                              ? 'বিভাগ / টপিক বাছাই (যেমন: গদ্য, পদ্য, সহপাঠ — ঐচ্ছিক)'
+                              : 'Section / Topic (e.g. Prose, Poetry, Supplementary — Optional)'}
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setIsAddingNewTopic((prev) => !prev)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#E7F5FF] px-2.5 py-1 text-xs font-bold text-[#172554] transition hover:bg-[#BFE8FF] dark:bg-slate-800 dark:text-[#BFE8FF]"
+                          >
+                            {isAddingNewTopic ? (
+                              <span>{language === 'bn' ? 'বিদ্যমান বিভাগ বাছাই' : 'Choose Existing Section'}</span>
+                            ) : (
+                              <>
+                                <FolderPlus className="h-3.5 w-3.5" />
+                                <span>{language === 'bn' ? '+ নতুন বিভাগ/টপিক যোগ' : '+ Add New Section'}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        {!isAddingNewTopic ? (
+                          <select
+                            value={vidTopicId}
+                            onChange={(e) => setVidTopicId(e.target.value)}
+                            className="min-h-[42px] w-full rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2 text-xs font-semibold dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                          >
+                            <option value="">
+                              {language === 'bn'
+                                ? 'সরাসরি অধ্যায়ের অধীনে (আলাদা বিভাগ ছাড়া)'
+                                : 'Direct Under Chapter (No Section)'}
+                            </option>
+                            {topicsForVidSubject.map((tp) => (
+                              <option key={tp.topicId} value={tp.topicId}>
+                                {tp.titleBn} ({tp.title})
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <input
+                              type="text"
+                              placeholder="Section Title EN (e.g. Prose / গদ্য)"
+                              value={newTopicTitle}
+                              onChange={(e) => setNewTopicTitle(e.target.value)}
+                              className="min-h-[40px] rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Bangla Section Title (যেমন: গদ্য)"
+                              value={newTopicTitleBn}
+                              onChange={(e) => setNewTopicTitleBn(e.target.value)}
+                              className="min-h-[40px] rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                            />
+                          </div>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <div className="rounded-2xl border border-amber-300/60 bg-amber-50/70 p-4 dark:border-amber-500/30 dark:bg-amber-950/25">
                       <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
-                        One-Shot Badge Label
+                        One-Shot Tag Label
                       </label>
                       <input
                         type="text"
@@ -3908,8 +4003,7 @@ export const AdminDashboard: React.FC = () => {
                         <th className="py-2 pr-3">Student ID</th>
                         <th className="py-2 pr-3">Name</th>
                         <th className="py-2 pr-3">Class</th>
-                        <th className="py-2 pr-3">XP</th>
-                        <th className="py-2 pr-3">Streak</th>
+                        <th className="py-2 pr-3">Daily Goal</th>
                         <th className="py-2 pr-3">Lessons</th>
                         <th className="py-2 pr-3">Status</th>
                         <th className="py-2">Actions</th>
@@ -3923,16 +4017,8 @@ export const AdminDashboard: React.FC = () => {
                           </td>
                           <td className="py-2.5 pr-3 font-medium text-[#172033] dark:text-white">{s.fullName}</td>
                           <td className="py-2.5 pr-3">{s.classId}</td>
-                          <td className="py-2.5 pr-3">
-                            <span className="inline-flex items-center rounded-md bg-[#E7F5FF] px-2 py-0.5 font-mono-nums text-[11px] font-bold text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
-                              {s.xp ?? 0} XP
-                            </span>
-                          </td>
-                          <td className="py-2.5 pr-3">
-                            <span className="inline-flex items-center gap-1 font-mono-nums text-[11px] font-bold text-orange-600 dark:text-amber-300">
-                              <Flame className="h-3.5 w-3.5 fill-current" />
-                              {s.streakDays ?? 0}d
-                            </span>
+                          <td className="py-2.5 pr-3 font-mono-nums text-[#64748B] dark:text-slate-400">
+                            {s.dailyGoalMinutes ?? 45} min
                           </td>
                           <td className="py-2.5 pr-3 font-mono-nums">{s.completedLessonsCount ?? 0}</td>
                           <td className="py-2.5 pr-3">

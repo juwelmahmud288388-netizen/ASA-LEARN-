@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -6,32 +6,38 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
-  ExternalLink,
-  FileText,
-  HardDriveDownload,
+  FolderOpen,
   Layers,
-  Loader2,
   Play,
+  RefreshCw,
   Search,
   Sparkles,
   Video,
   Zap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { ScrollReveal } from '../components/ScrollReveal';
 import { t } from '../i18n/translations';
-import {
-  downloadVideoToDevice,
-  getCachedOfflineVideoUrl,
-  getSavedOfflineMetaMap,
-  isDirectPlayableVideoUrl,
-  saveOfflineMetaEntry,
-} from '../lib/offlineVideo';
+import { getSavedOfflineMetaMap } from '../lib/offlineVideo';
 import { getClassMeta, getSubjectVisual, GROUP_OPTIONS } from '../lib/subjectIcons';
-import { extractYouTubeId, getYouTubeEmbedUrl } from '../lib/utils';
-import type { LessonItem, SubjectGroup } from '../types';
+import { getYouTubeThumbnail } from '../lib/utils';
+import type { LessonItem, SubjectGroup, SubjectItem } from '../types';
 
-type LearningTab = 'basic_to_pro' | 'one_shot';
+type TrackFilter = 'all' | 'basic_to_pro' | 'one_shot';
 type SubjectFilter = 'all' | 'compulsory' | 'optional' | Exclude<SubjectGroup, 'common'>;
+
+interface SectionBucket {
+  key: string;
+  kind: 'topic' | 'chapter' | 'oneshot' | 'core';
+  chapterId?: string;
+  topicId?: string;
+  label: string;
+  title: string;
+  titleBn: string;
+  description?: string;
+  descriptionBn?: string;
+  lessons: LessonItem[];
+}
 
 export const ClassDirectoryPage: React.FC = () => {
   const {
@@ -40,56 +46,60 @@ export const ClassDirectoryPage: React.FC = () => {
     language,
     firebaseUser,
     userProfile,
+    activeClassId: studentScopedClassId,
+    activeClass: studentScopedClass,
     preferredGroup,
+    switchStudentClass,
+    openOnboardingModal,
     classes,
     subjects,
     chapters,
     topics,
     lessons,
     quizzes,
+    resources,
     progressList,
     bookmarks,
     toggleBookmark,
-    toggleLessonComplete,
     openAiWithLesson,
   } = useApp();
 
   const [pathOnly, queryStr] = route.split('?');
   const segments = pathOnly.replace(/^\/+/, '').split('/').filter(Boolean);
-  const selectedClassId = segments[1] || '';
+  const routeClassId = segments[1] || '';
   const selectedSubjectId = segments[2] || '';
 
   const urlParams = useMemo(() => new URLSearchParams(queryStr || ''), [queryStr]);
   const urlGroup = urlParams.get('group') as SubjectGroup | null;
   const urlCat = urlParams.get('cat');
+  const urlSection = urlParams.get('section') || '';
 
-  const [learningTab, setLearningTab] = useState<LearningTab>('basic_to_pro');
+  const [trackFilter, setTrackFilter] = useState<TrackFilter>('all');
   const [subjectSearch, setSubjectSearch] = useState('');
   const [subjectFilter, setSubjectFilter] = useState<SubjectFilter>('all');
-  const [selectedChapterKey, setSelectedChapterKey] = useState<string>('');
-  const [selectedBasicLessonId, setSelectedBasicLessonId] = useState<string>('');
-  const [selectedOneShotId, setSelectedOneShotId] = useState<string>('');
-  const [cachedVideoSrcMap, setCachedVideoSrcMap] = useState<Record<string, string>>({});
-  const [downloadingLessonId, setDownloadingLessonId] = useState<string | null>(null);
-  const [downloadPct, setDownloadPct] = useState<number | null>(null);
-  const [offlineMsgByLesson, setOfflineMsgByLesson] = useState<Record<string, string>>({});
-  const [savedOfflineMap, setSavedOfflineMap] = useState<Record<string, boolean>>(() => {
+  const [selectedSectionKey, setSelectedSectionKey] = useState<string>('');
+  const [savedOfflineMap] = useState<Record<string, boolean>>(() => {
     const map = getSavedOfflineMetaMap();
     return Object.fromEntries(Object.keys(map).map((k) => [k, true]));
   });
 
   const hasStudentAccess = Boolean(userProfile?.uid || firebaseUser?.uid);
 
+  // Determine effective class: if student has a dedicated class scope, root `/classes` resolves directly to it
+  const effectiveClassId = routeClassId || studentScopedClassId || '';
+
   useEffect(() => {
     if (urlCat === 'one_shot') {
-      setLearningTab('one_shot');
-    } else if (urlCat) {
-      setLearningTab('basic_to_pro');
+      setTrackFilter('one_shot');
+    } else if (urlCat === 'basic_to_pro') {
+      setTrackFilter('basic_to_pro');
+    } else {
+      setTrackFilter('all');
     }
   }, [urlCat, route]);
 
   useEffect(() => {
-    const isSenior = selectedClassId === 'class-9' || selectedClassId === 'class-10';
+    const isSenior = effectiveClassId === 'class-9' || effectiveClassId === 'class-10';
     if (urlGroup === 'science' || urlGroup === 'arts' || urlGroup === 'commerce') {
       setSubjectFilter(urlGroup);
     } else if (isSenior && preferredGroup) {
@@ -97,11 +107,16 @@ export const ClassDirectoryPage: React.FC = () => {
     } else {
       setSubjectFilter('all');
     }
-  }, [urlGroup, selectedClassId, preferredGroup]);
+  }, [urlGroup, effectiveClassId, preferredGroup]);
 
   const activeClass = useMemo(
-    () => (selectedClassId ? classes.find((c) => c.classId === selectedClassId) : undefined),
-    [classes, selectedClassId]
+    () => (effectiveClassId ? classes.find((c) => c.classId === effectiveClassId) : undefined),
+    [classes, effectiveClassId]
+  );
+
+  // Content Isolation Guard: if student has a dedicated class and navigated to another class URL
+  const isBlockedOtherClass = Boolean(
+    studentScopedClassId && routeClassId && routeClassId !== studentScopedClassId
   );
 
   const isGroupClass = activeClass?.classId === 'class-9' || activeClass?.classId === 'class-10';
@@ -136,9 +151,66 @@ export const ClassDirectoryPage: React.FC = () => {
     );
   }, [allClassSubjects, subjectFilter, subjectSearch]);
 
+  // Organize subjects into clear Subject Category groups when viewing All
+  const categorizedSubjectGroups = useMemo(() => {
+    if (subjectFilter !== 'all' || subjectSearch.trim().length > 0) {
+      return null;
+    }
+    const compulsory: SubjectItem[] = [];
+    const streamSpecific: SubjectItem[] = [];
+    const optional: SubjectItem[] = [];
+
+    for (const s of filteredSubjects) {
+      if (s.isOptional) {
+        optional.push(s);
+      } else if (
+        isGroupClass &&
+        s.groups &&
+        s.groups.length > 0 &&
+        !s.groups.includes('common')
+      ) {
+        streamSpecific.push(s);
+      } else {
+        compulsory.push(s);
+      }
+    }
+
+    const groups: Array<{ id: string; titleEn: string; titleBn: string; items: SubjectItem[] }> = [];
+    if (compulsory.length > 0) {
+      groups.push({
+        id: 'compulsory',
+        titleEn: 'Compulsory Subjects',
+        titleBn: 'আবশ্যিক বিষয়সমূহ',
+        items: compulsory,
+      });
+    }
+    if (streamSpecific.length > 0) {
+      groups.push({
+        id: 'group',
+        titleEn: 'Group / Stream Subjects (Science, Humanities & Commerce)',
+        titleBn: 'বিভাগীয় বিষয়সমূহ (বিজ্ঞান, মানবিক ও ব্যবসায় শিক্ষা)',
+        items: streamSpecific,
+      });
+    }
+    if (optional.length > 0) {
+      groups.push({
+        id: 'optional',
+        titleEn: 'Optional & Co-Curricular Subjects',
+        titleBn: 'ঐচ্ছিক ও সহশিক্ষা বিষয়সমূহ',
+        items: optional,
+      });
+    }
+    return groups.length > 1 ? groups : null;
+  }, [filteredSubjects, subjectFilter, subjectSearch, isGroupClass]);
+
   const subjectChapters = useMemo(
     () => (activeSubject ? chapters.filter((ch) => ch.subjectId === activeSubject.subjectId) : []),
     [chapters, activeSubject]
+  );
+
+  const subjectTopics = useMemo(
+    () => (activeSubject ? topics.filter((tp) => tp.subjectId === activeSubject.subjectId) : []),
+    [topics, activeSubject]
   );
 
   const subjectLessons = useMemo(
@@ -146,256 +218,178 @@ export const ClassDirectoryPage: React.FC = () => {
     [lessons, activeSubject]
   );
 
-  const basicToProLessons = useMemo(
-    () => subjectLessons.filter((l) => l.category !== 'one_shot'),
-    [subjectLessons]
-  );
+  // Build distinct Sections / Topics inside the Subject (e.g. গদ্য, পদ্য, সহপাঠ, Chapters, One-Shot)
+  const sectionBuckets = useMemo<SectionBucket[]>(() => {
+    if (!activeSubject) return [];
 
-  const oneShotLessons = useMemo(
-    () => subjectLessons.filter((l) => l.category === 'one_shot'),
-    [subjectLessons]
-  );
+    const filteredByTrack =
+      trackFilter === 'basic_to_pro'
+        ? subjectLessons.filter((l) => l.category !== 'one_shot')
+        : trackFilter === 'one_shot'
+          ? subjectLessons.filter((l) => l.category === 'one_shot')
+          : subjectLessons;
 
-  const chapterBuckets = useMemo(() => {
-    const chapIds = new Set(subjectChapters.map((c) => c.chapterId));
-    const buckets: Array<{
-      key: string;
-      chapterId?: string;
-      numberLabel: string;
-      title: string;
-      titleBn: string;
-      description?: string;
-      descriptionBn?: string;
-      videos: LessonItem[];
-    }> = subjectChapters.map((ch, idx) => ({
-      key: ch.chapterId,
-      chapterId: ch.chapterId,
-      numberLabel: language === 'bn' ? `অধ্যায় ${idx + 1}` : `Chapter ${String(idx + 1).padStart(2, '0')}`,
-      title: ch.title,
-      titleBn: ch.titleBn,
-      description: ch.description,
-      descriptionBn: ch.descriptionBn,
-      videos: basicToProLessons.filter((l) => l.chapterId === ch.chapterId),
-    }));
+    const assignedLessonIds = new Set<string>();
+    const buckets: SectionBucket[] = [];
 
-    const standalone = basicToProLessons.filter(
-      (l) => !l.chapterId || l.chapterId === 'general' || !chapIds.has(l.chapterId)
+    // 1. Explicit Sections / Topics (e.g. গদ্য, পদ্য, সহপাঠ, or concept topics)
+    subjectTopics.forEach((tp, idx) => {
+      const matching = filteredByTrack.filter((l) => l.topicId === tp.topicId);
+      matching.forEach((l) => assignedLessonIds.add(l.lessonId));
+      // When in One-Shot-only filter, omit empty basic topics
+      if (trackFilter === 'one_shot' && matching.length === 0) return;
+
+      buckets.push({
+        key: tp.topicId,
+        kind: 'topic',
+        topicId: tp.topicId,
+        chapterId: tp.chapterId !== 'general' ? tp.chapterId : undefined,
+        label: language === 'bn' ? `বিভাগ ${idx + 1}` : `Section ${String(idx + 1).padStart(2, '0')}`,
+        title: tp.title,
+        titleBn: tp.titleBn,
+        description: tp.description,
+        descriptionBn: tp.descriptionBn,
+        lessons: matching,
+      });
+    });
+
+    // 2. Chapters whose lessons aren't all covered by explicit topics above
+    subjectChapters.forEach((ch, idx) => {
+      const remainingInChapter = filteredByTrack.filter(
+        (l) => l.chapterId === ch.chapterId && !assignedLessonIds.has(l.lessonId)
+      );
+      const hasChildTopics = subjectTopics.some((tp) => tp.chapterId === ch.chapterId);
+      if (remainingInChapter.length === 0 && hasChildTopics) return;
+      if (trackFilter === 'one_shot' && remainingInChapter.length === 0) return;
+
+      remainingInChapter.forEach((l) => assignedLessonIds.add(l.lessonId));
+      buckets.push({
+        key: ch.chapterId,
+        kind: 'chapter',
+        chapterId: ch.chapterId,
+        label: language === 'bn' ? `অধ্যায় ${idx + 1}` : `Chapter ${String(idx + 1).padStart(2, '0')}`,
+        title: ch.title,
+        titleBn: ch.titleBn,
+        description: ch.description,
+        descriptionBn: ch.descriptionBn,
+        lessons: remainingInChapter,
+      });
+    });
+
+    // 3. Remaining One-Shot Revision classes
+    const remainingOneShots = filteredByTrack.filter(
+      (l) => l.category === 'one_shot' && !assignedLessonIds.has(l.lessonId)
     );
+    if (remainingOneShots.length > 0) {
+      remainingOneShots.forEach((l) => assignedLessonIds.add(l.lessonId));
+      buckets.push({
+        key: '__oneshot',
+        kind: 'oneshot',
+        label: language === 'bn' ? 'রিভিশন বিভাগ' : 'Exam Revision',
+        title: 'One-Shot Revision Classes',
+        titleBn: 'ওয়ান-শট রিভিশন ক্লাসসমূহ',
+        description: 'Complete chapter & exam-night revision lectures in one session.',
+        descriptionBn: 'পরীক্ষার আগে দ্রুত ও সম্পূর্ণ অধ্যায় রিভিশনের বিশেষ ক্লাস।',
+        lessons: remainingOneShots,
+      });
+    }
+
+    // 4. Standalone Core & Practice classes
+    const standalone = filteredByTrack.filter((l) => !assignedLessonIds.has(l.lessonId));
     if (standalone.length > 0) {
       buckets.push({
         key: '__core',
-        numberLabel: language === 'bn' ? 'মূল পাঠ' : 'Core Track',
-        title: `${activeSubject?.title || ''} — Core & Practice Classes`,
-        titleBn: `${activeSubject?.titleBn || ''} — মূল ও অনুশীলন ক্লাস`,
-        videos: standalone,
+        kind: 'core',
+        label: language === 'bn' ? 'মূল বিভাগ' : 'Core Section',
+        title: `${activeSubject.title} — Core Classes`,
+        titleBn: `${activeSubject.titleBn} — মূল ও অনুশীলন ক্লাস`,
+        description: 'Direct subject classes and guided problem solving.',
+        descriptionBn: 'বিষয়ভিত্তিক মূল পাঠ ও অনুশীলন ক্লাস।',
+        lessons: standalone,
       });
     }
+
     return buckets;
-  }, [subjectChapters, basicToProLessons, activeSubject, language]);
+  }, [activeSubject, subjectTopics, subjectChapters, subjectLessons, trackFilter, language]);
 
-  const prevSubjectIdRef = useRef<string>('');
-
+  // Keep selectedSectionKey synced with URL `?section=` or sensible default when subject changes
   useEffect(() => {
     if (!activeSubject) return;
-    const subjectChanged = prevSubjectIdRef.current !== activeSubject.subjectId;
-    prevSubjectIdRef.current = activeSubject.subjectId;
-
-    const firstWithVideos = chapterBuckets.find((b) => b.videos.length > 0) || chapterBuckets[0];
-    if (subjectChanged) {
-      setSelectedChapterKey(firstWithVideos?.key || '');
-      setSelectedBasicLessonId(firstWithVideos?.videos[0]?.lessonId || '');
-      setSelectedOneShotId(oneShotLessons[0]?.lessonId || '');
+    if (urlSection && sectionBuckets.some((b) => b.key === urlSection)) {
+      setSelectedSectionKey(urlSection);
       return;
     }
-
-    const currentBucket = chapterBuckets.find((b) => b.key === selectedChapterKey);
-    if (!currentBucket && firstWithVideos) {
-      setSelectedChapterKey(firstWithVideos.key);
-      setSelectedBasicLessonId(firstWithVideos.videos[0]?.lessonId || '');
-    } else if (
-      currentBucket &&
-      currentBucket.videos.length > 0 &&
-      !currentBucket.videos.some((v) => v.lessonId === selectedBasicLessonId)
-    ) {
-      setSelectedBasicLessonId(currentBucket.videos[0].lessonId);
+    if (!sectionBuckets.some((b) => b.key === selectedSectionKey)) {
+      const firstWithLessons = sectionBuckets.find((b) => b.lessons.length > 0) || sectionBuckets[0];
+      setSelectedSectionKey(firstWithLessons?.key || '');
     }
+  }, [activeSubject?.subjectId, urlSection, sectionBuckets, selectedSectionKey]);
 
-    if (oneShotLessons.length > 0 && !oneShotLessons.some((v) => v.lessonId === selectedOneShotId)) {
-      setSelectedOneShotId(oneShotLessons[0].lessonId);
-    }
-  }, [
-    activeSubject?.subjectId,
-    chapterBuckets,
-    oneShotLessons,
-    selectedChapterKey,
-    selectedBasicLessonId,
-    selectedOneShotId,
-  ]);
-
-  const activeBucket = useMemo(
-    () => chapterBuckets.find((b) => b.key === selectedChapterKey) || chapterBuckets[0],
-    [chapterBuckets, selectedChapterKey]
+  const activeSection = useMemo(
+    () => sectionBuckets.find((b) => b.key === selectedSectionKey) || sectionBuckets[0],
+    [sectionBuckets, selectedSectionKey]
   );
-
-  const activeBasicLesson = useMemo(
-    () =>
-      activeBucket?.videos.find((v) => v.lessonId === selectedBasicLessonId) ||
-      activeBucket?.videos[0],
-    [activeBucket, selectedBasicLessonId]
-  );
-
-  const activeOneShotLesson = useMemo(
-    () => oneShotLessons.find((v) => v.lessonId === selectedOneShotId) || oneShotLessons[0],
-    [oneShotLessons, selectedOneShotId]
-  );
-
-  const activePlayingLesson = learningTab === 'one_shot' ? activeOneShotLesson : activeBasicLesson;
-
-  const createdBlobUrlsRef = useRef<string[]>([]);
-
-  useEffect(() => {
-    return () => {
-      createdBlobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
-      createdBlobUrlsRef.current = [];
-    };
-  }, []);
-
-  useEffect(() => {
-    const url = (activePlayingLesson?.youtubeUrl || '').trim();
-    if (!activePlayingLesson || !isDirectPlayableVideoUrl(url)) return;
-    if (cachedVideoSrcMap[activePlayingLesson.lessonId]) return;
-    let mounted = true;
-    void getCachedOfflineVideoUrl(url).then((blobUrl) => {
-      if (!mounted) {
-        if (blobUrl) URL.revokeObjectURL(blobUrl);
-        return;
-      }
-      if (blobUrl) {
-        createdBlobUrlsRef.current.push(blobUrl);
-        setCachedVideoSrcMap((prev) => ({ ...prev, [activePlayingLesson.lessonId]: blobUrl }));
-        setSavedOfflineMap((prev) => ({ ...prev, [activePlayingLesson.lessonId]: true }));
-      }
-    });
-    return () => {
-      mounted = false;
-    };
-  }, [activePlayingLesson?.lessonId, activePlayingLesson?.youtubeUrl]);
-
-  const handleDownloadClassVideo = async (les: LessonItem) => {
-    const cleanUrl = (les.youtubeUrl || '').trim();
-    if (!cleanUrl) return;
-    if (!isDirectPlayableVideoUrl(cleanUrl)) {
-      saveOfflineMetaEntry({
-        lessonId: les.lessonId,
-        title: les.title,
-        titleBn: les.titleBn,
-        videoUrl: cleanUrl,
-        isDirectVideo: false,
-        savedAt: new Date().toISOString(),
-      });
-      setSavedOfflineMap((prev) => ({ ...prev, [les.lessonId]: true }));
-      setOfflineMsgByLesson((prev) => ({
-        ...prev,
-        [les.lessonId]:
-          language === 'bn'
-            ? 'পাঠটি ডিভাইসে সেভ হয়েছে। YouTube ভিডিও অফলাইন ডাউনলোড করতে পাশের লিংকে খুলুন।'
-            : 'Saved offline locally. Use the YouTube link to download the stream in the YouTube app.',
-      }));
-      return;
-    }
-
-    setDownloadingLessonId(les.lessonId);
-    setDownloadPct(0);
-    try {
-      const result = await downloadVideoToDevice({
-        lessonId: les.lessonId,
-        title: language === 'bn' ? les.titleBn || les.title : les.title,
-        titleBn: les.titleBn,
-        url: cleanUrl,
-        onProgress: (pct) => setDownloadPct(pct),
-      });
-      setSavedOfflineMap((prev) => ({ ...prev, [les.lessonId]: true }));
-      const cachedUrl = await getCachedOfflineVideoUrl(cleanUrl);
-      if (cachedUrl) {
-        createdBlobUrlsRef.current.push(cachedUrl);
-        setCachedVideoSrcMap((prev) => ({ ...prev, [les.lessonId]: cachedUrl }));
-      }
-      const sizeMb = result.sizeBytes ? ` (${(result.sizeBytes / (1024 * 1024)).toFixed(1)} MB)` : '';
-      setOfflineMsgByLesson((prev) => ({
-        ...prev,
-        [les.lessonId]:
-          language === 'bn'
-            ? `ভিডিওটি আপনার ডিভাইসে ডাউনলোড হয়েছে${sizeMb}!`
-            : `Downloaded to device & local offline cache${sizeMb}!`,
-      }));
-    } catch {
-      setOfflineMsgByLesson((prev) => ({
-        ...prev,
-        [les.lessonId]:
-          language === 'bn'
-            ? 'ডাউনলোড শুরু হয়েছে — ব্রাউজার ডাউনলোড চেক করুন।'
-            : 'Download triggered — check your browser Downloads folder.',
-      }));
-    } finally {
-      setDownloadingLessonId(null);
-      setDownloadPct(null);
-    }
-  };
-
-  const renderEmbeddedVideo = (les: LessonItem) => {
-    const cleanUrl = (les.youtubeUrl || '').trim();
-    const isDirectVideo = isDirectPlayableVideoUrl(cleanUrl);
-    const embedUrl = cleanUrl && !isDirectVideo ? getYouTubeEmbedUrl(cleanUrl) : '';
-    const localSrc = cachedVideoSrcMap[les.lessonId];
-
-    if (isDirectVideo) {
-      return (
-        <video
-          controls
-          playsInline
-          src={localSrc || cleanUrl}
-          className="h-full w-full bg-black object-contain"
-        />
-      );
-    }
-    if (embedUrl) {
-      return (
-        <iframe
-          key={les.lessonId}
-          src={embedUrl}
-          title={les.title}
-          referrerPolicy="strict-origin-when-cross-origin"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-          allowFullScreen
-          className="h-full w-full border-0"
-        />
-      );
-    }
-    return (
-      <div className="flex h-full w-full flex-col items-center justify-center bg-[#091332] px-6 text-center text-white">
-        <FileText className="mb-3 h-10 w-10 text-[#BFE8FF]" />
-        <p className="font-display text-base font-bold">
-          {language === 'bn' ? les.titleBn || les.title : les.title}
-        </p>
-        <p className="mt-1 max-w-md text-xs text-slate-300">
-          {language === 'bn'
-            ? 'এই পাঠের ভিডিও এখনো যুক্ত করা হয়নি। নিচের স্টাডি নোট, MCQ/CQ অনুশীলন এবং AI টিউটর ব্যবহার করুন।'
-            : 'Video lecture is not uploaded yet. Review the study notes, MCQ/CQ practice, and AI Tutor below.'}
-        </p>
-        <button
-          type="button"
-          onClick={() => openAiWithLesson(les)}
-          className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#BFE8FF] px-4 py-2 text-xs font-bold text-[#172554]"
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>{language === 'bn' ? 'AI টিউটরকে জিজ্ঞাসা করুন' : 'Ask AI Tutor'}</span>
-        </button>
-      </div>
-    );
-  };
 
   // ============================================================================
-  // VIEW 0: CLASS PICKER (/classes with no classId)
+  // GUARD: Blocked cross-class route when a student's profile is class-scoped
+  // ============================================================================
+  if (isBlockedOtherClass && studentScopedClass) {
+    const requestedCls = classes.find((c) => c.classId === routeClassId);
+    return (
+      <div className="mx-auto max-w-[780px] px-4 py-14 sm:px-6">
+        <div className="glass-surface rounded-3xl p-7 text-center sm:p-10">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#E7F5FF] text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
+            <Layers className="h-7 w-7" />
+          </div>
+          <h1 className="font-display mt-4 text-xl font-extrabold text-[#172033] sm:text-2xl dark:text-white">
+            {language === 'bn'
+              ? `আপনার প্রোফাইল বর্তমানে ${studentScopedClass.titleBn}-এর জন্য নির্ধারিত`
+              : `Your Profile is Scoped to ${studentScopedClass.title}`}
+          </h1>
+          <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-[#64748B] sm:text-sm dark:text-slate-300">
+            {language === 'bn'
+              ? `বিভ্রান্তি এড়াতে কেবল ${studentScopedClass.titleBn}-এর বিষয় ও ক্লাস দেখানো হচ্ছে। চাইলে শ্রেণি পরিবর্তন করতে পারেন।`
+              : `To keep your learning focused, only ${studentScopedClass.title} subjects and lessons are shown. You can return to your class or switch your profile class anytime.`}
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate(`/classes/${studentScopedClass.classId}`)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#172554] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
+            >
+              <BookOpen className="h-4 w-4" />
+              <span>
+                {language === 'bn'
+                  ? `${studentScopedClass.titleBn}-এ ফিরে যান`
+                  : `Go to ${studentScopedClass.title}`}
+              </span>
+            </button>
+            {requestedCls && (
+              <button
+                type="button"
+                onClick={() =>
+                  void switchStudentClass(requestedCls.classId).then(() =>
+                    navigate(`/classes/${requestedCls.classId}`)
+                  )
+                }
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#172554]/20 bg-white px-5 py-2.5 text-xs font-bold text-[#172554] hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
+              >
+                <RefreshCw className="h-4 w-4" />
+                <span>
+                  {language === 'bn'
+                    ? `${requestedCls.titleBn}-এ শ্রেণি পরিবর্তন করুন`
+                    : `Switch to ${requestedCls.title}`}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // VIEW 0: CLASS PICKER (/classes only when no dedicated student class is active)
   // ============================================================================
   if (!activeClass) {
     return (
@@ -421,39 +415,40 @@ export const ClassDirectoryPage: React.FC = () => {
         </div>
 
         <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          {classes.map((cls) => {
+          {classes.map((cls, idx) => {
             const meta = getClassMeta(cls.classId);
             const subjCount = subjects.filter((s) => s.classId === cls.classId).length;
             return (
-              <button
-                key={cls.classId}
-                type="button"
-                onClick={() => navigate(`/classes/${cls.classId}`)}
-                className="glass-surface group flex flex-col justify-between rounded-3xl p-5 text-left transition duration-200 hover:-translate-y-1 hover:border-[#263B91]/45 hover:shadow-lg active:scale-[0.98]"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br ${meta.gradient} font-display font-mono-nums text-xl font-black text-white shadow-sm`}
-                    >
-                      {meta.numeral}
-                    </span>
-                    <span className="text-[11px] font-semibold text-[#263B91] dark:text-[#BFE8FF]">
-                      {language === 'bn' ? meta.levelBn : meta.levelEn}
-                    </span>
+              <ScrollReveal key={cls.classId} variant="card" delay={idx * 55} className="h-full">
+                <button
+                  type="button"
+                  onClick={() => navigate(`/classes/${cls.classId}`)}
+                  className="glass-surface group flex h-full w-full flex-col justify-between rounded-3xl p-5 text-left transition-all duration-200 hover:-translate-y-1 hover:border-[#263B91]/45 hover:shadow-lg active:scale-[0.98]"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br ${meta.gradient} font-display font-mono-nums text-xl font-black text-white shadow-sm`}
+                      >
+                        {meta.numeral}
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#263B91] dark:text-[#BFE8FF]">
+                        {language === 'bn' ? meta.levelBn : meta.levelEn}
+                      </span>
+                    </div>
+                    <h2 className="font-display mt-4 text-lg font-extrabold text-[#172033] dark:text-white">
+                      {language === 'bn' ? cls.titleBn : cls.title}
+                    </h2>
+                    <p className="mt-1 font-mono-nums text-xs text-[#64748B] dark:text-slate-400">
+                      {subjCount} {language === 'bn' ? 'টি বিষয়' : 'subjects'}
+                    </p>
                   </div>
-                  <h2 className="font-display mt-4 text-lg font-extrabold text-[#172033] dark:text-white">
-                    {language === 'bn' ? cls.titleBn : cls.title}
-                  </h2>
-                  <p className="mt-1 font-mono-nums text-xs text-[#64748B] dark:text-slate-400">
-                    {subjCount} {language === 'bn' ? 'টি বিষয়' : 'subjects'}
-                  </p>
-                </div>
-                <div className="mt-5 flex items-center justify-between border-t border-[#172554]/10 pt-3 text-xs font-bold text-[#172554] dark:border-white/10 dark:text-[#BFE8FF]">
-                  <span>{language === 'bn' ? 'বিষয়সমূহ দেখুন' : 'Open Subjects'}</span>
-                  <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-                </div>
-              </button>
+                  <div className="mt-5 flex items-center justify-between border-t border-[#172554]/10 pt-3 text-xs font-bold text-[#172554] dark:border-white/10 dark:text-[#BFE8FF]">
+                    <span>{language === 'bn' ? 'বিষয়সমূহ দেখুন' : 'Open Subjects'}</span>
+                    <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+                  </div>
+                </button>
+              </ScrollReveal>
             );
           })}
         </div>
@@ -461,8 +456,75 @@ export const ClassDirectoryPage: React.FC = () => {
     );
   }
 
+  // Helper to render Subject Card cleanly
+  const renderSubjectCard = (subj: SubjectItem, idx: number) => {
+    const { icon: Icon, badgeClass } = getSubjectVisual(subj.subjectId, subj.title);
+    const lessonCount = lessons.filter((l) => l.subjectId === subj.subjectId).length;
+    const subjTopics = topics.filter((tp) => tp.subjectId === subj.subjectId);
+    const subjChapters = chapters.filter((ch) => ch.subjectId === subj.subjectId);
+    const sectionCount = subjTopics.length > 0 ? subjTopics.length : subjChapters.length;
+    const targetHref = `/classes/${activeClass.classId}/${subj.subjectId}${
+      trackFilter !== 'all' ? `?cat=${trackFilter}` : ''
+    }`;
+
+    return (
+      <ScrollReveal key={subj.subjectId} variant="card" delay={(idx % 8) * 45} className="h-full">
+        <button
+          type="button"
+          onClick={() => navigate(targetHref)}
+          className="glass-surface group flex h-full w-full flex-col justify-between rounded-2xl p-5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[#263B91]/45 hover:shadow-md active:scale-[0.98]"
+        >
+        <div className="flex items-start justify-between gap-2">
+          <div
+            className={`flex h-12 w-12 items-center justify-center rounded-2xl transition-transform group-hover:scale-105 ${badgeClass}`}
+          >
+            <Icon className="h-6 w-6" />
+          </div>
+          <div className="flex flex-col items-end gap-1">
+            {subj.isOptional && (
+              <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                {language === 'bn' ? 'ঐচ্ছিক' : 'Optional'}
+              </span>
+            )}
+            <span className="font-mono-nums text-[11px] font-bold text-[#263B91] dark:text-[#BFE8FF]">
+              {lessonCount} {language === 'bn' ? 'ক্লাস' : lessonCount === 1 ? 'class' : 'classes'}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <h2 className="font-display text-base font-extrabold text-[#172033] transition-colors group-hover:text-[#263B91] dark:text-white dark:group-hover:text-[#BFE8FF]">
+            {language === 'bn' ? subj.titleBn : subj.title}
+          </h2>
+          <p className="mt-0.5 text-xs font-medium text-[#64748B] dark:text-slate-400">
+            {language === 'bn' ? subj.title : subj.titleBn}
+          </p>
+          {subjTopics.length > 0 && (
+            <p className="mt-2 line-clamp-1 text-[11px] font-medium text-[#263B91] dark:text-[#BFE8FF]">
+              {subjTopics.map((tp) => (language === 'bn' ? tp.titleBn : tp.title)).join(' · ')}
+            </p>
+          )}
+        </div>
+
+        <div className="mt-4 flex items-center justify-between border-t border-[#172554]/10 pt-3 text-xs font-bold text-[#64748B] group-hover:text-[#172554] dark:border-white/10 dark:text-slate-400 dark:group-hover:text-[#BFE8FF]">
+          <span>
+            {sectionCount > 0
+              ? language === 'bn'
+                ? `${sectionCount}টি বিভাগ/অধ্যায়`
+                : `${sectionCount} Sections / Chapters`
+              : language === 'bn'
+                ? 'ক্লাসসমূহ দেখুন'
+                : 'Explore Classes'}
+          </span>
+          <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+        </div>
+        </button>
+      </ScrollReveal>
+    );
+  };
+
   // ============================================================================
-  // VIEW 1: SUBJECT CARDS GRID (Class 6-10 all compulsory + optional directly!)
+  // VIEW 1: SUBJECT CATEGORIES GRID (Organized by Category, Scoped to Class)
   // ============================================================================
   if (!activeSubject) {
     return (
@@ -472,11 +534,17 @@ export const ClassDirectoryPage: React.FC = () => {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => navigate('/classes')}
+              onClick={() => navigate(studentScopedClassId ? '/' : '/classes')}
               className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#172554]/15 bg-white/85 px-3.5 py-2 text-xs font-semibold text-[#172554] shadow-xs hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
             >
               <ArrowLeft className="h-4 w-4" />
-              <span>{language === 'bn' ? 'সকল শ্রেণি' : 'Classes'}</span>
+              <span>
+                {studentScopedClassId
+                  ? t(language, 'navHome')
+                  : language === 'bn'
+                    ? 'সকল শ্রেণি'
+                    : 'Classes'}
+              </span>
             </button>
 
             <div>
@@ -488,7 +556,9 @@ export const ClassDirectoryPage: React.FC = () => {
                 </span>
               </div>
               <h1 className="font-display mt-0.5 text-xl font-extrabold text-[#172033] sm:text-2xl dark:text-white">
-                {language === 'bn' ? 'শেখা শুরু করতে একটি বিষয় বাছাই করো' : 'Choose a Subject to Start Learning'}
+                {language === 'bn'
+                  ? 'বিষয়ের ক্যাটাগরি থেকে বিষয় বাছাই করো'
+                  : 'Browse Subjects by Category'}
               </h1>
             </div>
           </div>
@@ -507,12 +577,12 @@ export const ClassDirectoryPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Non-blocking Horizontal Filter Pills (All | Compulsory | Optional | optional Group filters) */}
+        {/* Category Filter Pills + Class Scope Indicator / Switcher */}
         <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
           <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
             {(
               [
-                ['all', language === 'bn' ? 'সকল বিষয়' : 'All Subjects'],
+                ['all', language === 'bn' ? 'সকল বিষয়' : 'All Categories'],
                 ['compulsory', language === 'bn' ? 'আবশ্যিক' : 'Compulsory'],
                 ['optional', language === 'bn' ? 'ঐচ্ছিক' : 'Optional'],
               ] as const
@@ -548,80 +618,68 @@ export const ClassDirectoryPage: React.FC = () => {
               ))}
           </div>
 
-          {/* Quick Class Switcher Pills */}
-          <div className="flex flex-nowrap gap-1 overflow-x-auto no-scrollbar rounded-2xl border border-[#172554]/10 bg-white p-1 sm:flex-wrap dark:border-white/10 dark:bg-[#0F1736]">
-            {classes.map((cls) => (
+          {studentScopedClassId ? (
+            <div className="inline-flex items-center gap-2 self-start rounded-2xl border border-[#172554]/12 bg-white px-3.5 py-1.5 dark:border-white/10 dark:bg-[#0F1736]">
+              <span className="text-xs font-bold text-[#172554] dark:text-[#BFE8FF]">
+                {language === 'bn' ? activeClass.titleBn : activeClass.title}
+              </span>
               <button
-                key={cls.classId}
                 type="button"
-                onClick={() => navigate(`/classes/${cls.classId}`)}
-                className={`min-h-[34px] shrink-0 rounded-xl px-3 py-1.5 text-[11px] font-semibold transition whitespace-nowrap active:scale-95 ${
-                  activeClass.classId === cls.classId
-                    ? 'bg-[#172554] text-white dark:bg-[#BFE8FF] dark:text-[#172554]'
-                    : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
-                }`}
+                onClick={openOnboardingModal}
+                className="inline-flex items-center gap-1 rounded-xl bg-[#E7F5FF] px-2.5 py-1 text-[11px] font-bold text-[#263B91] hover:bg-[#BFE8FF] dark:bg-slate-800 dark:text-[#BFE8FF]"
               >
-                {language === 'bn' ? cls.titleBn : cls.title}
+                <RefreshCw className="h-3 w-3" />
+                <span>{language === 'bn' ? 'শ্রেণি পরিবর্তন' : 'Change Class'}</span>
               </button>
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div className="flex flex-nowrap gap-1 overflow-x-auto no-scrollbar rounded-2xl border border-[#172554]/10 bg-white p-1 sm:flex-wrap dark:border-white/10 dark:bg-[#0F1736]">
+              {classes.map((cls) => (
+                <button
+                  key={cls.classId}
+                  type="button"
+                  onClick={() => navigate(`/classes/${cls.classId}`)}
+                  className={`min-h-[34px] shrink-0 rounded-xl px-3 py-1.5 text-[11px] font-semibold transition whitespace-nowrap active:scale-95 ${
+                    activeClass.classId === cls.classId
+                      ? 'bg-[#172554] text-white dark:bg-[#BFE8FF] dark:text-[#172554]'
+                      : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
+                  }`}
+                >
+                  {language === 'bn' ? cls.titleBn : cls.title}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* Clean 4-Column Subject Cards Grid */}
+        {/* Subjects Organized by Categories */}
         {filteredSubjects.length === 0 ? (
           <div className="glass-surface mt-6 rounded-3xl p-8 text-center text-sm text-[#64748B] dark:text-slate-400">
             {language === 'bn' ? 'কোনো বিষয় পাওয়া যায়নি।' : 'No subjects matched your filter.'}
           </div>
+        ) : categorizedSubjectGroups ? (
+          <div className="mt-6 space-y-8">
+            {categorizedSubjectGroups.map((group) => (
+              <section key={group.id}>
+                <ScrollReveal variant="soft">
+                  <div className="mb-3 flex items-center justify-between border-b border-[#172554]/10 pb-2 dark:border-white/10">
+                    <h2 className="font-display text-sm font-extrabold uppercase tracking-wide text-[#263B91] dark:text-[#BFE8FF]">
+                      {language === 'bn' ? group.titleBn : group.titleEn}
+                    </h2>
+                    <span className="font-mono-nums text-xs font-semibold text-[#64748B] dark:text-slate-400">
+                      {group.items.length}
+                    </span>
+                  </div>
+                </ScrollReveal>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                  {group.items.map((subj, idx) => renderSubjectCard(subj, idx))}
+                </div>
+              </section>
+            ))}
+          </div>
         ) : (
           <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-            {filteredSubjects.map((subj) => {
-              const { icon: Icon, badgeClass } = getSubjectVisual(subj.subjectId, subj.title);
-              const lessonCount = lessons.filter((l) => l.subjectId === subj.subjectId).length;
-              const targetHref = `/classes/${activeClass.classId}/${subj.subjectId}`;
-
-              return (
-                <button
-                  key={subj.subjectId}
-                  type="button"
-                  onClick={() => navigate(targetHref)}
-                  className="glass-surface group flex flex-col justify-between rounded-2xl p-5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[#263B91]/45 hover:shadow-md active:scale-[0.98]"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div
-                      className={`flex h-12 w-12 items-center justify-center rounded-2xl transition-transform group-hover:scale-105 ${badgeClass}`}
-                    >
-                      <Icon className="h-6 w-6" />
-                    </div>
-                    <div className="flex flex-col items-end gap-1">
-                      {subj.isOptional && (
-                        <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                          {language === 'bn' ? 'ঐচ্ছিক' : 'Optional'}
-                        </span>
-                      )}
-                      {lessonCount > 0 && (
-                        <span className="font-mono-nums text-[11px] font-bold text-[#263B91] dark:text-[#BFE8FF]">
-                          {lessonCount} {language === 'bn' ? 'ক্লাস' : lessonCount === 1 ? 'class' : 'classes'}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="mt-4">
-                    <h2 className="font-display text-base font-extrabold text-[#172033] transition-colors group-hover:text-[#263B91] dark:text-white dark:group-hover:text-[#BFE8FF]">
-                      {language === 'bn' ? subj.titleBn : subj.title}
-                    </h2>
-                    <p className="mt-0.5 text-xs font-medium text-[#64748B] dark:text-slate-400">
-                      {language === 'bn' ? subj.title : subj.titleBn}
-                    </p>
-                  </div>
-
-                  <div className="mt-4 flex items-center justify-between border-t border-[#172554]/10 pt-3 text-xs font-bold text-[#64748B] group-hover:text-[#172554] dark:border-white/10 dark:text-slate-400 dark:group-hover:text-[#BFE8FF]">
-                    <span>{language === 'bn' ? 'বেসিক থেকে প্রো · ওয়ান-শট' : 'Basic to Pro · One-Shot'}</span>
-                    <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-                  </div>
-                </button>
-              );
-            })}
+            {filteredSubjects.map((subj, idx) => renderSubjectCard(subj, idx))}
           </div>
         )}
       </div>
@@ -629,171 +687,20 @@ export const ClassDirectoryPage: React.FC = () => {
   }
 
   // ============================================================================
-  // VIEW 2: INSIDE SUBJECT — DUAL-TRACK LEARNING VIEW (Basic to Pro | One-Shot)
+  // VIEW 2: INSIDE SUBJECT — DISTINCT SECTIONS / TOPICS -> INDIVIDUAL CLASSES
+  // Clicking any section/topic shows all individual classes in that section.
+  // Clicking any specific class opens /lesson/:lessonId (Class View + Related Classes).
   // ============================================================================
   const { icon: SubjectIcon, badgeClass: subjectBadgeClass } = getSubjectVisual(
     activeSubject.subjectId,
     activeSubject.title
   );
 
-  const renderLessonMetaRow = (les: LessonItem) => {
-    const isCompleted = progressList.some((p) => p.lessonId === les.lessonId && p.completed);
-    const quizForLesson = quizzes.find((q) => q.lessonId === les.lessonId);
-    const mcqCount = quizForLesson?.questions?.length || 0;
-    const cqCount = quizForLesson?.creativeQuestions?.length || 0;
-
-    return (
-      <div className="space-y-4 p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B] dark:text-slate-400">
-            <span className="font-bold text-[#172554] dark:text-[#BFE8FF]">
-              {activeBucket?.numberLabel || (les.category === 'one_shot' ? 'One-Shot Revision' : 'Lesson')}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1 tabular-nums">
-              <Clock className="h-3.5 w-3.5" />
-              {les.durationMinutes || 15} {t(language, 'minutes')}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {(les.youtubeUrl || '').trim() && (
-              <button
-                type="button"
-                disabled={downloadingLessonId === les.lessonId}
-                onClick={() => void handleDownloadClassVideo(les)}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                  savedOfflineMap[les.lessonId]
-                    ? 'border border-emerald-500/25 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                    : 'border border-[#172554]/15 bg-[#E7F5FF] text-[#172554] hover:bg-[#BFE8FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]'
-                }`}
-              >
-                {downloadingLessonId === les.lessonId ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <HardDriveDownload className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {downloadingLessonId === les.lessonId
-                    ? downloadPct !== null
-                      ? `${language === 'bn' ? 'ডাউনলোড' : 'Saving'} ${downloadPct}%`
-                      : language === 'bn'
-                        ? 'সেভ হচ্ছে...'
-                        : 'Saving...'
-                    : isDirectPlayableVideoUrl(les.youtubeUrl)
-                      ? savedOfflineMap[les.lessonId]
-                        ? language === 'bn'
-                          ? 'অফলাইনে সেভ আছে'
-                          : 'Offline Ready'
-                        : language === 'bn'
-                          ? 'ভিডিও ডাউনলোড'
-                          : 'Download Video'
-                      : savedOfflineMap[les.lessonId]
-                        ? language === 'bn'
-                          ? 'অফলাইন সেভড'
-                          : 'Saved Offline'
-                        : language === 'bn'
-                          ? 'অফলাইন সেভ'
-                          : 'Save Offline'}
-                </span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => openAiWithLesson(les)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs font-semibold text-[#172554] hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{language === 'bn' ? 'সন্দেহ জিজ্ঞাসা করুন' : 'Ask a Doubt'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                hasStudentAccess ? void toggleLessonComplete(les, !isCompleted) : navigate('/login')
-              }
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                isCompleted
-                  ? 'bg-emerald-600 text-white'
-                  : 'border border-[#172554]/15 bg-white text-[#172554] hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-white'
-              }`}
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              <span>{isCompleted ? t(language, 'completed') : t(language, 'markCompleted')}</span>
-            </button>
-          </div>
-        </div>
-
-        {offlineMsgByLesson[les.lessonId] && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#172554]/10 bg-[#E7F5FF]/70 px-3.5 py-2.5 text-xs dark:border-white/10 dark:bg-slate-900/75">
-            <span className="font-medium text-[#172033] dark:text-slate-200">
-              {offlineMsgByLesson[les.lessonId]}
-            </span>
-            {!isDirectPlayableVideoUrl(les.youtubeUrl) && extractYouTubeId(les.youtubeUrl) && (
-              <a
-                href={`https://www.youtube.com/watch?v=${extractYouTubeId(les.youtubeUrl)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-xl bg-[#172554] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
-              >
-                <span>{language === 'bn' ? 'YouTube অ্যাপে খুলুন' : 'Open in YouTube App'}</span>
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-          </div>
-        )}
-
-        <h2 className="font-display text-lg font-extrabold text-[#172033] sm:text-xl dark:text-white">
-          {language === 'bn' ? les.titleBn || les.title : les.title}
-        </h2>
-
-        {(les.description || les.descriptionBn) && (
-          <div className="rounded-2xl border border-[#172554]/10 bg-[#E7F5FF]/55 p-4 dark:border-white/10 dark:bg-slate-900/60">
-            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#172554] dark:text-[#BFE8FF]">
-              <BookOpen className="h-3.5 w-3.5" />
-              <span>{language === 'bn' ? 'সংক্ষিপ্ত নোট ও মূল পয়েন্ট' : 'Quick Study Notes & Key Points'}</span>
-            </div>
-            <p className="text-xs leading-relaxed text-[#172033] sm:text-sm dark:text-slate-300">
-              {language === 'bn' ? les.descriptionBn || les.description : les.description}
-            </p>
-          </div>
-        )}
-
-        {/* Full Practice (MCQs + CQs) + Notepad Deep-Link */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#172554]/15 bg-white/85 p-4 dark:border-white/15 dark:bg-slate-900/75">
-          <div>
-            <p className="text-xs font-bold text-[#172033] dark:text-white">
-              {mcqCount > 0 || cqCount > 0
-                ? language === 'bn'
-                  ? `প্র্যাকটিস প্রস্তুত: ${mcqCount}টি MCQ ও ${cqCount}টি সৃজনশীল প্রশ্ন`
-                  : `Practice Ready: ${mcqCount} MCQs · ${cqCount} Creative Questions`
-                : language === 'bn'
-                  ? 'পূর্ণাঙ্গ লেসন, PDF নোট ও MCQ/CQ প্র্যাকটিস খুলুন'
-                  : 'Open Full Lesson, PDF Resources, Notepad & MCQ/CQ Practice'}
-            </p>
-            <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">
-              {language === 'bn'
-                ? 'তৎক্ষণাৎ সমাধান, ব্যাখ্যা ও ব্যক্তিগত নোট সংরক্ষণের জন্য'
-                : 'Get instant quiz scoring, model CQ answers, and personal study notes.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate(`/lesson/${les.lessonId}`)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#172554] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
-          >
-            <span>{language === 'bn' ? 'পূর্ণাঙ্গ পাঠ ও কুইজ খুলুন' : 'Open Lesson & Quiz'}</span>
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-    );
-  };
+  const sectionLessons = activeSection?.lessons || [];
 
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 pb-16 sm:px-6 lg:px-8">
-      {/* Top Subject Header + Dual-Track Pill Switcher */}
+      {/* Top Subject Header + Track Filter */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div className="flex items-center gap-3.5">
           <button
@@ -831,332 +738,298 @@ export const ClassDirectoryPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Dual-Track Pill Switcher */}
+        {/* Track Filter Switcher */}
         <div className="inline-flex self-start rounded-2xl border border-[#172554]/10 bg-white p-1.5 sm:self-auto dark:border-white/10 dark:bg-[#0F1736]">
-          <button
-            type="button"
-            onClick={() => setLearningTab('basic_to_pro')}
-            className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition whitespace-nowrap ${
-              learningTab === 'basic_to_pro'
-                ? 'bg-[#172554] text-white shadow-xs dark:bg-[#BFE8FF] dark:text-[#172554]'
-                : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
-            }`}
-          >
-            <Layers className="h-4 w-4" />
-            <span>{language === 'bn' ? 'বেসিক থেকে প্রো' : 'Basic to Pro'}</span>
-            <span className="font-mono-nums text-[11px] opacity-80">{chapterBuckets.length}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setLearningTab('one_shot')}
-            className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition whitespace-nowrap ${
-              learningTab === 'one_shot'
-                ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-xs'
-                : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
-            }`}
-          >
-            <Zap className="h-4 w-4" />
-            <span>{language === 'bn' ? 'ওয়ান-শট রিভিশন' : 'One-Shot Revision'}</span>
-            <span className="font-mono-nums text-[11px] opacity-80">{oneShotLessons.length}</span>
-          </button>
+          {(
+            [
+              ['all', language === 'bn' ? 'সকল বিভাগ' : 'All Sections', Layers],
+              ['basic_to_pro', language === 'bn' ? 'বেসিক থেকে প্রো' : 'Basic to Pro', BookOpen],
+              ['one_shot', language === 'bn' ? 'ওয়ান-শট' : 'One-Shot', Zap],
+            ] as const
+          ).map(([id, label, IconComp]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTrackFilter(id)}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                trackFilter === id
+                  ? 'bg-[#172554] text-white shadow-xs dark:bg-[#BFE8FF] dark:text-[#172554]'
+                  : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
+              }`}
+            >
+              <IconComp className="h-3.5 w-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* TAB 1: BASIC TO PRO */}
-      {learningTab === 'basic_to_pro' && (
-        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Left Column: NCTB Chapters Selector */}
-          <div className="space-y-3 lg:col-span-4">
-            <div className="flex items-center justify-between px-1">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                {language === 'bn'
-                  ? `অধ্যায়সমূহ (${chapterBuckets.length})`
-                  : `NCTB Chapters (${chapterBuckets.length})`}
-              </h2>
-              <span className="text-xs font-semibold text-[#263B91] dark:text-[#BFE8FF]">
-                {language === 'bn' ? 'ধাপে ধাপে' : 'Step-by-Step'}
-              </span>
-            </div>
-
-            {chapterBuckets.length === 0 ? (
-              <div className="glass-surface rounded-2xl p-5 text-xs text-[#64748B] dark:text-slate-400">
-                {language === 'bn'
-                  ? 'এই বিষয়ে এখনো অধ্যায় যুক্ত হয়নি।'
-                  : 'No chapters added for this subject yet.'}
-              </div>
-            ) : (
-              <div className="max-h-[600px] space-y-2.5 overflow-y-auto pr-1">
-                {chapterBuckets.map((bucket) => {
-                  const isSelected = activeBucket?.key === bucket.key;
-                  const isBookmarked =
-                    bucket.chapterId &&
-                    bookmarks.some((b) => b.itemId === bucket.chapterId && b.itemType === 'chapter');
-                  const chapTopics = bucket.chapterId
-                    ? topics.filter((tp) => tp.chapterId === bucket.chapterId)
-                    : [];
-
-                  return (
-                    <div
-                      key={bucket.key}
-                      className={`rounded-2xl border p-4 transition-all ${
-                        isSelected
-                          ? 'border-[#172554] bg-[#E7F5FF]/90 shadow-sm dark:border-[#BFE8FF] dark:bg-slate-800/90'
-                          : 'border-[#172554]/10 bg-white/85 hover:border-[#263B91]/40 dark:border-white/10 dark:bg-slate-900/70'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedChapterKey(bucket.key);
-                            if (bucket.videos[0]) {
-                              setSelectedBasicLessonId(bucket.videos[0].lessonId);
-                            }
-                          }}
-                          className="flex-1 text-left"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={`text-[11px] font-bold uppercase tracking-wide ${
-                                isSelected
-                                  ? 'text-[#172554] dark:text-[#BFE8FF]'
-                                  : 'text-[#64748B] dark:text-slate-400'
-                              }`}
-                            >
-                              {bucket.numberLabel}
-                            </span>
-                            <span className="inline-flex items-center gap-1 font-mono-nums text-[11px] font-semibold text-[#263B91] dark:text-[#BFE8FF]">
-                              <Play className="h-3 w-3 fill-current" />
-                              {bucket.videos.length}{' '}
-                              {language === 'bn' ? 'ক্লাস' : bucket.videos.length === 1 ? 'Class' : 'Classes'}
-                            </span>
-                          </div>
-                          <h3 className="font-display mt-1.5 text-sm font-bold leading-snug text-[#172033] dark:text-white">
-                            {language === 'bn' ? bucket.titleBn : bucket.title}
-                          </h3>
-                          {chapTopics.length > 0 && (
-                            <p className="mt-1 line-clamp-1 text-[11px] text-[#64748B] dark:text-slate-400">
-                              {chapTopics.map((tp) => (language === 'bn' ? tp.titleBn : tp.title)).join(' · ')}
-                            </p>
-                          )}
-                        </button>
-
-                        {bucket.chapterId && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void toggleBookmark(
-                                bucket.chapterId!,
-                                'chapter',
-                                language === 'bn' ? bucket.titleBn : bucket.title
-                              )
-                            }
-                            aria-label="Bookmark chapter"
-                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
-                              isBookmarked
-                                ? 'bg-[#172554] text-white dark:bg-[#BFE8FF] dark:text-[#172554]'
-                                : 'text-[#64748B] hover:bg-[#E7F5FF] dark:text-slate-400'
-                            }`}
-                          >
-                            <Bookmark className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Right Column: Embedded Player + Study Notes + Playlist */}
-          <div className="lg:col-span-8">
-            {activeBasicLesson ? (
-              <div className="glass-surface overflow-hidden rounded-3xl">
-                <div className="relative aspect-video w-full bg-[#091332]">
-                  {renderEmbeddedVideo(activeBasicLesson)}
-                </div>
-
-                {renderLessonMetaRow(activeBasicLesson)}
-
-                {activeBucket && activeBucket.videos.length > 1 && (
-                  <div className="border-t border-[#172554]/10 px-5 pb-5 pt-4 sm:px-6 dark:border-white/10">
-                    <h4 className="mb-3 text-xs font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                      {language === 'bn'
-                        ? `এই অধ্যায়ের আরও ক্লাস (${activeBucket.videos.length})`
-                        : `More Lectures in ${activeBucket.numberLabel} (${activeBucket.videos.length})`}
-                    </h4>
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      {activeBucket.videos.map((vid, idx) => {
-                        const isCurrent = vid.lessonId === activeBasicLesson.lessonId;
-                        return (
-                          <button
-                            key={vid.lessonId}
-                            type="button"
-                            onClick={() => setSelectedBasicLessonId(vid.lessonId)}
-                            className={`flex items-center gap-3 rounded-xl border p-3 text-left transition ${
-                              isCurrent
-                                ? 'border-[#172554] bg-[#E7F5FF] text-[#172554] dark:border-[#BFE8FF] dark:bg-slate-800 dark:text-[#BFE8FF]'
-                                : 'border-[#172554]/10 bg-white/80 text-[#172033] hover:bg-[#E7F5FF]/50 dark:border-white/10 dark:bg-slate-900/60 dark:text-slate-200'
-                            }`}
-                          >
-                            <span
-                              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg font-mono-nums text-xs font-bold ${
-                                isCurrent
-                                  ? 'bg-[#172554] text-white dark:bg-[#BFE8FF] dark:text-[#172554]'
-                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                              }`}
-                            >
-                              {idx + 1}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-xs font-bold">
-                                {language === 'bn' ? vid.titleBn || vid.title : vid.title}
-                              </p>
-                              <p className="text-[11px] opacity-75">
-                                {vid.durationMinutes || 15} {t(language, 'minutes')}
-                              </p>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="glass-surface flex flex-col items-center justify-center rounded-3xl border border-dashed border-[#172554]/20 p-10 text-center dark:border-white/15">
-                <Video className="mb-3 h-11 w-11 text-[#263B91]/40 dark:text-[#BFE8FF]/40" />
-                <h3 className="font-display text-base font-bold text-[#172033] dark:text-white">
-                  {language === 'bn'
-                    ? 'এই বিষয়ে এখনো ভিডিও ক্লাস যুক্ত হয়নি'
-                    : 'No videos uploaded in this subject yet'}
-                </h3>
-                <p className="mt-1 max-w-md text-xs text-[#64748B] dark:text-slate-400">
-                  {language === 'bn'
-                    ? 'অ্যাডমিন প্যানেল থেকে ক্লাস আপলোড করা যাবে, অথবা এখনই AI টিউটরকে যেকোনো প্রশ্ন করতে পারেন!'
-                    : 'Admins can publish YouTube classes anytime, or ask our AI Tutor any question about this subject right now.'}
-                </p>
-                <div className="mt-5 flex flex-wrap justify-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => openAiWithLesson(null)}
-                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#172554] px-4 py-2 text-xs font-semibold text-white dark:bg-[#BFE8FF] dark:text-[#172554]"
-                  >
-                    <Sparkles className="h-4 w-4" />
-                    <span>{language === 'bn' ? 'AI টিউটরকে জিজ্ঞাসা করুন' : 'Ask AI Tutor'}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+      {/* Step 1 inside Subject: Distinct Sections / Topics Grid */}
+      <section className="mt-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
+            {language === 'bn'
+              ? `বিভাগ ও টপিকসমূহ (${sectionBuckets.length}) — যেকোনো একটি নির্বাচন করুন`
+              : `Sections & Topics (${sectionBuckets.length}) — Click Any Section to View Classes`}
+          </h2>
+          <button
+            type="button"
+            onClick={() => openAiWithLesson(null)}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#263B91] hover:underline dark:text-[#BFE8FF]"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>{language === 'bn' ? 'এই বিষয়ে AI টিউটর' : 'Ask AI Tutor'}</span>
+          </button>
         </div>
-      )}
 
-      {/* TAB 2: ONE-SHOT REVISION */}
-      {learningTab === 'one_shot' && (
-        <div className="mt-6 space-y-6">
-          <div className="flex flex-col justify-between gap-4 rounded-3xl bg-gradient-to-r from-[#172554] via-[#263B91] to-[#0284C7] p-5 text-white shadow-md sm:flex-row sm:items-center sm:p-6">
-            <div className="flex items-start gap-3.5 sm:items-center">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-amber-400 text-[#172554]">
-                <Zap className="h-6 w-6 fill-current" />
-              </div>
-              <div>
-                <h2 className="font-display text-lg font-extrabold">
-                  {language === 'bn'
-                    ? 'পরীক্ষার রাতের ইমারজেন্সি ওয়ান-শট রিভিশন'
-                    : 'Exam-Night Express One-Shot Revision'}
-                </h2>
-                <p className="mt-0.5 text-xs text-[#E7F5FF]/90">
-                  {language === 'bn'
-                    ? 'কম সময়ে পুরো অধ্যায় রিভিশন, মূল সূত্র এবং সৃজনশীল প্রস্তুতির জন্য'
-                    : 'Rapid full-chapter walkthroughs, formula summaries, and creative question prep before exams.'}
-                </p>
-              </div>
-            </div>
+        {sectionBuckets.length === 0 ? (
+          <div className="glass-surface mt-4 rounded-3xl p-8 text-center">
+            <Video className="mx-auto mb-3 h-10 w-10 text-[#263B91]/40 dark:text-[#BFE8FF]/40" />
+            <p className="font-display text-base font-bold text-[#172033] dark:text-white">
+              {language === 'bn'
+                ? 'এই বিষয়ে এখনো কোনো বিভাগ বা ক্লাস যুক্ত হয়নি'
+                : 'No sections or classes published for this subject yet'}
+            </p>
             <button
               type="button"
-              onClick={() => openAiWithLesson(activeOneShotLesson || null, 'chapter_summary')}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-white/20 px-4 py-2 text-xs font-bold text-white hover:bg-white/30"
+              onClick={() => openAiWithLesson(null)}
+              className="mt-4 inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#172554] px-4 py-2 text-xs font-bold text-white dark:bg-[#BFE8FF] dark:text-[#172554]"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{language === 'bn' ? 'AI দ্রুত রিভিশন' : 'AI Quick Summary'}</span>
+              <Sparkles className="h-4 w-4" />
+              <span>{language === 'bn' ? 'AI টিউটরের সাথে শিখুন' : 'Learn with AI Tutor'}</span>
             </button>
           </div>
-
-          {oneShotLessons.length === 0 ? (
-            <div className="glass-surface rounded-3xl p-8 text-center">
-              <p className="text-sm text-[#64748B] dark:text-slate-300">
-                {language === 'bn'
-                  ? 'এই বিষয়ে এখনো One-Shot Revision ভিডিও আপলোড হয়নি। AI টিউটর থেকে দ্রুত চ্যাপ্টার সামারি নিন!'
-                  : 'No One-Shot Revision video uploaded for this subject yet. Ask AI Tutor for an instant summary!'}
-              </p>
-              <button
-                type="button"
-                onClick={() => openAiWithLesson(null, 'chapter_summary')}
-                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#172554] px-5 py-2.5 text-xs font-semibold text-white dark:bg-[#BFE8FF] dark:text-[#172554]"
-              >
-                <Sparkles className="h-4 w-4" />
-                <span>{language === 'bn' ? 'AI দ্রুত রিভিশন শুরু করুন' : 'Start AI Quick Revision'}</span>
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              <div className="lg:col-span-8">
-                {activeOneShotLesson && (
-                  <div className="glass-surface overflow-hidden rounded-3xl">
-                    <div className="relative aspect-video w-full bg-[#091332]">
-                      {renderEmbeddedVideo(activeOneShotLesson)}
+        ) : (
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {sectionBuckets.map((sec, idx) => {
+              const isSelected = activeSection?.key === sec.key;
+              const isBookmarked =
+                sec.chapterId &&
+                bookmarks.some((b) => b.itemId === sec.chapterId && b.itemType === 'chapter');
+              return (
+                <ScrollReveal key={sec.key} variant="card" delay={(idx % 6) * 45} className="h-full">
+                  <div
+                    className={`flex h-full items-start justify-between gap-2 rounded-2xl border p-4 transition-all duration-200 ${
+                      isSelected
+                        ? 'border-[#172554] bg-[#E7F5FF] shadow-sm ring-2 ring-[#263B91]/25 dark:border-[#BFE8FF] dark:bg-slate-800/95'
+                        : 'border-[#172554]/12 bg-white/85 hover:-translate-y-0.5 hover:border-[#263B91]/45 dark:border-white/10 dark:bg-slate-900/70'
+                    }`}
+                  >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSectionKey(sec.key);
+                      navigate(
+                        `/classes/${activeClass.classId}/${activeSubject.subjectId}?section=${encodeURIComponent(sec.key)}`
+                      );
+                    }}
+                    className="flex-1 text-left"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-[#263B91] dark:text-[#BFE8FF]">
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span>{sec.label}</span>
+                      </span>
+                      <span className="font-mono-nums rounded-lg bg-white/90 px-2 py-0.5 text-[11px] font-bold text-[#172554] dark:bg-slate-900 dark:text-[#BFE8FF]">
+                        {sec.lessons.length}{' '}
+                        {language === 'bn' ? 'ক্লাস' : sec.lessons.length === 1 ? 'Class' : 'Classes'}
+                      </span>
                     </div>
-                    {renderLessonMetaRow(activeOneShotLesson)}
-                  </div>
-                )}
-              </div>
+                    <h3 className="font-display mt-2 text-base font-extrabold text-[#172033] dark:text-white">
+                      {language === 'bn' ? sec.titleBn || sec.title : sec.title}
+                    </h3>
+                    {(sec.description || sec.descriptionBn) && (
+                      <p className="mt-1 line-clamp-2 text-xs text-[#64748B] dark:text-slate-400">
+                        {language === 'bn' ? sec.descriptionBn || sec.description : sec.description}
+                      </p>
+                    )}
+                  </button>
 
-              <div className="space-y-2.5 lg:col-span-4">
-                <h3 className="px-1 text-xs font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                  {language === 'bn'
-                    ? `ওয়ান-শট সেশন (${oneShotLessons.length})`
-                    : `One-Shot Sessions (${oneShotLessons.length})`}
-                </h3>
-                {oneShotLessons.map((os, idx) => {
-                  const active = os.lessonId === activeOneShotLesson?.lessonId;
-                  return (
+                  {sec.chapterId && (
                     <button
-                      key={os.lessonId}
                       type="button"
-                      onClick={() => setSelectedOneShotId(os.lessonId)}
-                      className={`flex w-full items-start gap-3 rounded-2xl border p-4 text-left transition ${
-                        active
-                          ? 'border-amber-500 bg-amber-50/80 shadow-xs dark:border-amber-400 dark:bg-amber-950/35'
-                          : 'border-[#172554]/10 bg-white/85 hover:bg-[#E7F5FF]/60 dark:border-white/10 dark:bg-slate-900/70'
+                      onClick={() =>
+                        void toggleBookmark(
+                          sec.chapterId!,
+                          'chapter',
+                          language === 'bn' ? sec.titleBn : sec.title
+                        )
+                      }
+                      aria-label="Bookmark section"
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
+                        isBookmarked
+                          ? 'bg-[#172554] text-white dark:bg-[#BFE8FF] dark:text-[#172554]'
+                          : 'text-[#64748B] hover:bg-white dark:text-slate-400'
                       }`}
                     >
-                      <span
-                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg font-mono-nums text-xs font-bold ${
-                          active
-                            ? 'bg-amber-500 text-white'
-                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                        }`}
-                      >
-                        {idx + 1}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-[#172033] dark:text-white">
-                          {language === 'bn' ? os.titleBn || os.title : os.title}
-                        </p>
-                        <p className="mt-1 font-mono-nums text-[11px] text-[#64748B] dark:text-slate-400">
-                          {os.durationMinutes || 30} {t(language, 'minutes')}
-                        </p>
-                      </div>
+                    <Bookmark className="h-3.5 w-3.5" />
                     </button>
+                  )}
+                  </div>
+                </ScrollReveal>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Step 2 inside Subject: All Individual Classes Belonging to Selected Section/Topic */}
+      {activeSection && (
+        <section className="mt-8">
+          <div key={activeSection.key} className="smooth-fade-in glass-surface rounded-3xl p-5 sm:p-7">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#172554]/10 pb-4 dark:border-white/10">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
+                  {activeSection.label} ·{' '}
+                  {language === 'bn' ? activeSubject.titleBn : activeSubject.title}
+                </p>
+                <h2 className="font-display mt-1 text-xl font-extrabold text-[#172033] dark:text-white">
+                  {language === 'bn'
+                    ? `${activeSection.titleBn || activeSection.title} — সকল ক্লাস (${sectionLessons.length})`
+                    : `${activeSection.title} — Individual Classes (${sectionLessons.length})`}
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => openAiWithLesson(sectionLessons[0] || null)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2 text-xs font-bold text-[#172554] hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{language === 'bn' ? 'এই বিভাগ নিয়ে AI-কে জিজ্ঞাসা করুন' : 'Ask AI About Section'}</span>
+              </button>
+            </div>
+
+            {sectionLessons.length === 0 ? (
+              <div className="mt-6 rounded-2xl border border-dashed border-[#172554]/20 p-8 text-center dark:border-white/15">
+                <Video className="mx-auto mb-2.5 h-9 w-9 text-[#263B91]/40 dark:text-[#BFE8FF]/40" />
+                <p className="text-sm font-semibold text-[#172033] dark:text-white">
+                  {language === 'bn'
+                    ? 'এই বিভাগে এখনো ভিডিও ক্লাস আপলোড হয়নি'
+                    : 'No individual classes uploaded in this section yet'}
+                </p>
+                <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
+                  {language === 'bn'
+                    ? 'অন্য কোনো বিভাগ নির্বাচন করুন অথবা AI টিউটরের মাধ্যমে এই টপিক বুঝে নিন।'
+                    : 'Choose another section above or ask our AI Tutor to explain this topic.'}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {sectionLessons.map((les, idx) => {
+                  const isCompleted = progressList.some(
+                    (p) => p.lessonId === les.lessonId && p.completed
+                  );
+                  const isBookmarked = bookmarks.some(
+                    (b) => b.itemId === les.lessonId && b.itemType === 'lesson'
+                  );
+                  const quizCount =
+                    quizzes.find((q) => q.lessonId === les.lessonId)?.questions?.length || 0;
+                  const pdfCount = resources.filter((r) => r.lessonId === les.lessonId).length;
+                  const isOfflineReady = Boolean(savedOfflineMap[les.lessonId]);
+
+                  return (
+                    <ScrollReveal key={les.lessonId} variant="card" delay={(idx % 6) * 50} className="h-full">
+                      <div className="group flex h-full flex-col justify-between overflow-hidden rounded-2xl border border-[#172554]/12 bg-white transition-all duration-200 hover:-translate-y-0.5 hover:border-[#263B91]/45 hover:shadow-md dark:border-white/10 dark:bg-slate-900/75">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/lesson/${les.lessonId}`)}
+                        className="flex flex-1 flex-col text-left"
+                      >
+                        <div className="relative aspect-video w-full overflow-hidden bg-[#091332]">
+                          <img
+                            src={getYouTubeThumbnail(les.youtubeUrl, les.thumbnailUrl)}
+                            alt={language === 'bn' ? les.titleBn : les.title}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover opacity-90 transition duration-300 group-hover:scale-105"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent" />
+                          <span className="absolute left-3 top-3 rounded-lg bg-[#172554]/90 px-2.5 py-1 font-mono-nums text-[10px] font-bold text-white">
+                            {language === 'bn' ? `ক্লাস ${idx + 1}` : `Class ${idx + 1}`}
+                          </span>
+                          {les.category === 'one_shot' && (
+                            <span className="absolute right-3 top-3 rounded-lg bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-[#172554]">
+                              One-Shot
+                            </span>
+                          )}
+                          <div className="absolute bottom-3 right-3 flex h-9 w-9 items-center justify-center rounded-xl bg-white/95 text-[#172554] shadow-md transition group-hover:scale-105">
+                            <Play className="h-4 w-4 fill-current" />
+                          </div>
+                          {isCompleted && (
+                            <span className="absolute bottom-3 left-3 inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white">
+                              <CheckCircle2 className="h-3 w-3" />
+                              <span>{t(language, 'completed')}</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex-1 p-4">
+                          <h3 className="font-display line-clamp-2 text-sm font-extrabold text-[#172033] group-hover:text-[#263B91] dark:text-white dark:group-hover:text-[#BFE8FF]">
+                            {language === 'bn' ? les.titleBn || les.title : les.title}
+                          </h3>
+                          {(les.description || les.descriptionBn) && (
+                            <p className="mt-1.5 line-clamp-2 text-xs text-[#64748B] dark:text-slate-400">
+                              {language === 'bn'
+                                ? les.descriptionBn || les.description
+                                : les.description}
+                            </p>
+                          )}
+                          <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] font-medium text-[#64748B] dark:text-slate-400">
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Clock className="h-3 w-3" />
+                              {les.durationMinutes || 15} {t(language, 'minutes')}
+                            </span>
+                            {quizCount > 0 && (
+                              <span>· {quizCount} MCQ</span>
+                            )}
+                            {pdfCount > 0 && (
+                              <span>· {pdfCount} PDF</span>
+                            )}
+                            {isOfflineReady && (
+                              <span className="text-emerald-600 dark:text-emerald-400">· Offline Ready</span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center justify-between border-t border-[#172554]/10 px-4 py-2.5 dark:border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/lesson/${les.lessonId}`)}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-[#172554] hover:text-[#263B91] dark:text-[#BFE8FF]"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          <span>{language === 'bn' ? 'ক্লাস দেখুন' : 'Watch Class'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            hasStudentAccess
+                              ? void toggleBookmark(
+                                  les.lessonId,
+                                  'lesson',
+                                  language === 'bn' ? les.titleBn : les.title
+                                )
+                              : navigate('/login')
+                          }
+                          aria-label="Bookmark class"
+                          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                            isBookmarked
+                              ? 'bg-[#172554] text-white dark:bg-[#BFE8FF] dark:text-[#172554]'
+                              : 'text-[#64748B] hover:bg-[#E7F5FF] dark:text-slate-400'
+                          }`}
+                        >
+                          <Bookmark className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      </div>
+                    </ScrollReveal>
                   );
                 })}
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        </section>
       )}
     </div>
   );

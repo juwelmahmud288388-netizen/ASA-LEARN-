@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion, useScroll, useSpring, useTransform } from 'motion/react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -6,30 +7,41 @@ import {
   ArrowRight,
   BookOpen,
   Bot,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
-  Flame,
+  FolderOpen,
   Layers,
   Megaphone,
   Play,
+  RefreshCw,
   Search,
   Sparkles,
-  Trophy,
+  UserCheck,
   Video,
   X,
   Zap,
 } from 'lucide-react';
 import { type AcademicGroup, useApp } from '../context/AppContext';
+import { ScrollReveal } from '../components/ScrollReveal';
 import { t } from '../i18n/translations';
 import { getClassMeta, getSubjectVisual, GROUP_OPTIONS } from '../lib/subjectIcons';
-import { extractYouTubeId, getYouTubeEmbedUrl, getYouTubeThumbnail, HERO_WORKSPACE_IMAGE } from '../lib/utils';
+import {
+  extractYouTubeId,
+  HERO_BANNER_VIDEO_PATH,
+  getYouTubeEmbedUrl,
+  getYouTubeThumbnail,
+  HERO_WORKSPACE_IMAGE,
+} from '../lib/utils';
 import type { Announcement, SubjectGroup } from '../types';
 
 export const LandingPage: React.FC = () => {
   const {
     language,
     userProfile,
+    activeClassId,
+    activeClass,
     preferredGroup,
     onboardingPrefs,
     openOnboardingModal,
@@ -38,6 +50,7 @@ export const LandingPage: React.FC = () => {
     classes,
     subjects,
     chapters,
+    topics,
     lessons,
     announcements,
     navigate,
@@ -49,6 +62,7 @@ export const LandingPage: React.FC = () => {
   const [showClassPopup, setShowClassPopup] = useState(false);
   const [popupClassId, setPopupClassId] = useState<string | null>(null);
   const [popupFilter, setPopupFilter] = useState<'all' | 'compulsory' | 'optional' | Exclude<SubjectGroup, 'common'>>('all');
+  const [dedicatedFilter, setDedicatedFilter] = useState<'all' | 'compulsory' | 'optional' | Exclude<SubjectGroup, 'common'>>('all');
   const [dismissedNoticeIds, setDismissedNoticeIds] = useState<string[]>([]);
   const [expandedVideoNoticeId, setExpandedVideoNoticeId] = useState<string | null>(null);
   const [infoNoticeIndex, setInfoNoticeIndex] = useState(0);
@@ -60,7 +74,7 @@ export const LandingPage: React.FC = () => {
   };
 
   const openPopup = () => {
-    setPopupClassId(userProfile?.classId || null);
+    setPopupClassId(activeClassId || null);
     setPopupFilter('all');
     setShowClassPopup(true);
   };
@@ -70,7 +84,13 @@ export const LandingPage: React.FC = () => {
     if (!q) return [];
     const results: Array<{ id: string; title: string; subtitle: string; path: string }> = [];
 
-    for (const c of classes) {
+    const visibleClasses = activeClassId ? classes.filter((c) => c.classId === activeClassId) : classes;
+    const visibleSubjects = activeClassId ? subjects.filter((s) => s.classId === activeClassId) : subjects;
+    const visibleChapters = activeClassId ? chapters.filter((ch) => ch.classId === activeClassId) : chapters;
+    const visibleTopics = activeClassId ? topics.filter((tp) => tp.classId === activeClassId) : topics;
+    const visibleLessons = activeClassId ? lessons.filter((l) => l.classId === activeClassId) : lessons;
+
+    for (const c of visibleClasses) {
       if (c.title.toLowerCase().includes(q) || c.titleBn.toLowerCase().includes(q)) {
         results.push({
           id: c.classId,
@@ -80,7 +100,7 @@ export const LandingPage: React.FC = () => {
         });
       }
     }
-    for (const s of subjects) {
+    for (const s of visibleSubjects) {
       if (s.title.toLowerCase().includes(q) || s.titleBn.toLowerCase().includes(q)) {
         const cls = classes.find((c) => c.classId === s.classId);
         results.push({
@@ -91,17 +111,28 @@ export const LandingPage: React.FC = () => {
         });
       }
     }
-    for (const ch of chapters) {
+    for (const tp of visibleTopics) {
+      if (tp.title.toLowerCase().includes(q) || tp.titleBn.toLowerCase().includes(q)) {
+        const subj = subjects.find((s) => s.subjectId === tp.subjectId);
+        results.push({
+          id: tp.topicId,
+          title: language === 'bn' ? tp.titleBn : tp.title,
+          subtitle: subj ? (language === 'bn' ? subj.titleBn : subj.title) : language === 'bn' ? 'বিভাগ/টপিক' : 'Section',
+          path: `/classes/${tp.classId}/${tp.subjectId}?section=${encodeURIComponent(tp.topicId)}`,
+        });
+      }
+    }
+    for (const ch of visibleChapters) {
       if (ch.title.toLowerCase().includes(q) || ch.titleBn.toLowerCase().includes(q)) {
         results.push({
           id: ch.chapterId,
           title: language === 'bn' ? ch.titleBn : ch.title,
           subtitle: language === 'bn' ? 'অধ্যায়' : 'Chapter',
-          path: `/classes/${ch.classId}/${ch.subjectId}`,
+          path: `/classes/${ch.classId}/${ch.subjectId}?section=${encodeURIComponent(ch.chapterId)}`,
         });
       }
     }
-    for (const l of lessons) {
+    for (const l of visibleLessons) {
       if (l.title.toLowerCase().includes(q) || l.titleBn.toLowerCase().includes(q)) {
         results.push({
           id: l.lessonId,
@@ -112,7 +143,7 @@ export const LandingPage: React.FC = () => {
       }
     }
     return results.slice(0, 7);
-  }, [searchQuery, classes, subjects, chapters, lessons, language]);
+  }, [searchQuery, activeClassId, classes, subjects, chapters, topics, lessons, language]);
 
   const toTime = (val: unknown): number => {
     if (!val) return 0;
@@ -134,8 +165,12 @@ export const LandingPage: React.FC = () => {
     return 0;
   };
 
+  const scopedLessons = useMemo(() => {
+    return activeClassId ? lessons.filter((l) => l.classId === activeClassId) : lessons;
+  }, [lessons, activeClassId]);
+
   const featuredLessons = useMemo(() => {
-    const pool = [...lessons];
+    const pool = [...scopedLessons];
     pool.sort((a, b) => {
       const timeDiff = toTime(b.updatedAt || b.createdAt) - toTime(a.updatedAt || a.createdAt);
       if (timeDiff !== 0) return timeDiff;
@@ -144,7 +179,7 @@ export const LandingPage: React.FC = () => {
       return Number(a.order || 0) - Number(b.order || 0);
     });
     return pool;
-  }, [lessons]);
+  }, [scopedLessons]);
 
   const popupSubjects = useMemo(() => {
     if (!popupClassId) return [];
@@ -167,23 +202,26 @@ export const LandingPage: React.FC = () => {
     return Layers;
   };
 
-  const streakDays = userProfile?.streakDays || 1;
-  const studentXp = userProfile?.xp || 0;
-  const studentBadgesCount = userProfile?.badges?.length || 0;
-  const studentTrophiesCount = userProfile?.trophies?.length || 0;
-
   const publishedNotices = useMemo(() => {
     const levelWeight = (lvl?: Announcement['noticeLevel']) =>
       lvl === 'emergency' ? 3 : lvl === 'warning' ? 2 : 1;
 
     return announcements
-      .filter((a) => a.published !== false && !dismissedNoticeIds.includes(a.announcementId))
+      .filter((a) => {
+        if (a.published === false || dismissedNoticeIds.includes(a.announcementId)) return false;
+        if (!activeClassId) return true;
+        return (
+          a.targetClasses.length === 0 ||
+          a.targetClasses.includes('all') ||
+          a.targetClasses.includes(activeClassId)
+        );
+      })
       .sort((a, b) => {
         const wDiff = levelWeight(b.noticeLevel) - levelWeight(a.noticeLevel);
         if (wDiff !== 0) return wDiff;
         return toTime(b.createdAt) - toTime(a.createdAt);
       });
-  }, [announcements, dismissedNoticeIds]);
+  }, [announcements, dismissedNoticeIds, activeClassId]);
 
   const priorityNotices = useMemo(
     () =>
@@ -213,24 +251,189 @@ export const LandingPage: React.FC = () => {
     standardNotices.length > 0 ? standardNotices[infoNoticeIndex % standardNotices.length] : null;
 
   const activeStudentName = userProfile?.fullName || onboardingPrefs?.fullName || '';
-  const activeStudentClassId = userProfile?.classId || onboardingPrefs?.classId || '';
-  const activeClassObj = classes.find((c) => c.classId === activeStudentClassId);
+  const activeStudentClassId = activeClassId || '';
+  const activeClassObj = activeClass;
   const isActiveSenior = activeStudentClassId === 'class-9' || activeStudentClassId === 'class-10';
   const activeGroup: AcademicGroup | null = isActiveSenior
     ? preferredGroup || onboardingPrefs?.preferredGroup || null
     : null;
   const activeGroupMeta = activeGroup ? GROUP_OPTIONS.find((g) => g.id === activeGroup) : undefined;
 
+  useEffect(() => {
+    if (isActiveSenior && activeGroup) {
+      setDedicatedFilter(activeGroup);
+    } else {
+      setDedicatedFilter('all');
+    }
+  }, [activeStudentClassId, isActiveSenior, activeGroup]);
+
+  const dedicatedSubjects = useMemo(() => {
+    if (!activeStudentClassId) return [];
+    const base = subjects.filter((s) => s.classId === activeStudentClassId);
+    if (dedicatedFilter === 'all') return base;
+    if (dedicatedFilter === 'compulsory') return base.filter((s) => !s.isOptional);
+    if (dedicatedFilter === 'optional') return base.filter((s) => Boolean(s.isOptional));
+    return base.filter((s) => {
+      const groups = s.groups && s.groups.length > 0 ? s.groups : ['common'];
+      return groups.includes('common') || groups.includes(dedicatedFilter);
+    });
+  }, [subjects, activeStudentClassId, dedicatedFilter]);
+
+  const heroQuickLinks = useMemo(() => {
+    const targetTopics = activeStudentClassId
+      ? topics.filter((tp) => tp.classId === activeStudentClassId)
+      : topics;
+    const topicShortcuts = targetTopics.slice(0, 3).map((tp) => {
+      const subj = subjects.find((s) => s.subjectId === tp.subjectId);
+      return {
+        id: `sec-${tp.topicId}`,
+        label: language === 'bn'
+          ? `${subj?.titleBn ? `${subj.titleBn} · ` : ''}${tp.titleBn}`
+          : `${subj?.title ? `${subj.title} · ` : ''}${tp.title}`,
+        badge: language === 'bn' ? 'বিভাগ' : 'Section',
+        path: `/classes/${tp.classId}/${tp.subjectId}?section=${encodeURIComponent(tp.topicId)}`,
+      };
+    });
+    const lessonShortcuts = featuredLessons.slice(0, 2).map((les) => ({
+      id: `les-${les.lessonId}`,
+      label: language === 'bn' ? les.titleBn || les.title : les.title,
+      badge: language === 'bn' ? 'ক্লাস' : 'Class',
+      path: `/lesson/${les.lessonId}`,
+    }));
+    return [...topicShortcuts, ...lessonShortcuts].slice(0, 4);
+  }, [activeStudentClassId, topics, subjects, featuredLessons, language]);
+
+  const prefersReducedMotion = useReducedMotion();
+  const heroSectionRef = useRef<HTMLElement>(null);
+  const spotlightCardRef = useRef<HTMLDivElement>(null);
+
+  const { scrollYProgress: rawHeroProgress } = useScroll({
+    target: heroSectionRef,
+    offset: ['start start', 'end start'],
+  });
+  const heroProgress = useSpring(rawHeroProgress, {
+    stiffness: 180,
+    damping: 28,
+    mass: 0.25,
+  });
+
+  const heroVideoOpacity = useTransform(heroProgress, [0, 0.85, 1], [1, 0.45, 0.18]);
+  const heroScrimExtraOpacity = useTransform(heroProgress, [0, 1], [0, 0.65]);
+  const heroHeadingY = useTransform(heroProgress, [0, 1], [0, -56]);
+  const heroHeadingScale = useTransform(heroProgress, [0, 1], [1, 0.84]);
+  const heroHeadingOpacity = useTransform(heroProgress, [0, 0.72, 1], [1, 0.25, 0]);
+  const heroCueY = useTransform(heroProgress, [0, 0.55], [0, -24]);
+  const heroCueScale = useTransform(heroProgress, [0, 0.55], [1, 0.9]);
+  const heroCueOpacity = useTransform(heroProgress, [0, 0.45], [1, 0]);
+
+  const { scrollYProgress: spotlightScroll } = useScroll({
+    target: spotlightCardRef,
+    offset: ['start end', 'end start'],
+  });
+  const spotlightImageY = useTransform(spotlightScroll, [0, 1], [-14, 14]);
+
+  const scrollToMainSections = () => {
+    document.getElementById('landing-main-sections')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   return (
-    <div className="mx-auto max-w-[1280px] px-4 pb-12 sm:px-6 lg:px-8">
-      {/* Subtle Single-Line Announcement (Crisp, Zero Blur) */}
-      {appSettings.homepageSettings.showAnnouncementBanner && (
-        <div className="mt-4 rounded-2xl border border-[#172554]/12 bg-[#E7F5FF] px-4 py-2 text-center text-xs font-medium text-[#172554] dark:border-[#BFE8FF]/18 dark:bg-[#0F1736] dark:text-[#BFE8FF]">
-          {language === 'bn'
-            ? appSettings.homepageSettings.announcementBannerBn
-            : appSettings.homepageSettings.announcementBannerEn}
-        </div>
-      )}
+    <>
+      {/* 1. Full-Screen Video Hero Opening with Fixed Background Video & Scroll-Driven Scale/Fade Content */}
+      <section
+        ref={heroSectionRef}
+        aria-label={language === 'bn' ? 'স্বাগতম পরিচিতি' : 'Welcome Hero'}
+        className="relative z-0 flex h-[calc(100svh-52px)] min-h-[520px] w-full flex-col justify-between bg-transparent sm:h-[calc(100svh-60px)] md:min-h-[560px]"
+      >
+        {/* Fixed Full-Viewport Video Wrapper Set Exclusively Behind Hero */}
+        <motion.div
+          aria-hidden="true"
+          style={prefersReducedMotion ? undefined : { opacity: heroVideoOpacity }}
+          className="fixed inset-0 -z-10 pointer-events-none overflow-hidden"
+        >
+          <video
+            src={HERO_BANNER_VIDEO_PATH}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="auto"
+            className="h-full w-full object-cover object-center md:object-fill"
+          />
+        </motion.div>
+
+        {/* Contrast Scrim Preserving Brand Legibility in Both Light and Dark Themes */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 bg-[#F5F9FF]/35 dark:bg-[#070E24]/78"
+        />
+        <motion.div
+          aria-hidden="true"
+          style={prefersReducedMotion ? undefined : { opacity: heroScrimExtraOpacity }}
+          className="pointer-events-none absolute inset-0 z-0 bg-[#F5F9FF] opacity-0 dark:bg-[#070E24]"
+        />
+
+        {/* Centered Welcome Heading with Scroll-Driven Scale Down & Fade */}
+        <motion.div
+          style={
+            prefersReducedMotion
+              ? undefined
+              : {
+                  y: heroHeadingY,
+                  scale: heroHeadingScale,
+                  opacity: heroHeadingOpacity,
+                }
+          }
+          className="relative z-10 mx-auto flex w-full max-w-4xl flex-1 items-center justify-center px-5 pt-6 pb-4 text-center will-change-transform sm:px-8 lg:px-12"
+        >
+          <h1 className="font-display text-3xl font-extrabold leading-[1.18] tracking-tight text-[#172554] drop-shadow-[0_1px_12px_rgba(255,255,255,0.85)] sm:text-5xl lg:text-[3.35rem] dark:text-[#BFE8FF] dark:drop-shadow-[0_2px_18px_rgba(7,14,36,0.9)] text-balance">
+            {language === 'bn'
+              ? 'স্বাগতম! শিক্ষার্থী, অভিভাবক ও বন্ধুদের জানাই আন্তরিক শুভেচ্ছা'
+              : 'Welcome! Warm Greetings to Students, Guardians & Friends'}
+          </h1>
+        </motion.div>
+
+        {/* Lightweight Bottom Scroll Indicator (Cleared Above Mobile Bottom Nav) */}
+        <motion.div
+          style={
+            prefersReducedMotion
+              ? undefined
+              : {
+                  y: heroCueY,
+                  scale: heroCueScale,
+                  opacity: heroCueOpacity,
+                }
+          }
+          className="relative z-10 flex shrink-0 justify-center px-4 pb-24 will-change-transform md:pb-8"
+        >
+          <button
+            type="button"
+            onClick={scrollToMainSections}
+            className="group inline-flex min-h-[44px] items-center gap-2 rounded-2xl border border-[#172554]/15 bg-white/90 px-4 py-2 text-xs font-semibold text-[#172554] shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-[#263B91]/40 hover:bg-[#E7F5FF] active:scale-[0.98] dark:border-[#BFE8FF]/20 dark:bg-[#0F1736]/90 dark:text-[#BFE8FF] dark:hover:bg-slate-800"
+          >
+            <span>
+              {language === 'bn'
+                ? 'নিচে স্ক্রল করে শ্রেণি, বিষয় ও ক্লাস দেখুন'
+                : 'Scroll down to explore classes & subjects'}
+            </span>
+            <ChevronDown className="h-4 w-4 transition-transform duration-200 group-hover:translate-y-0.5" />
+          </button>
+        </motion.div>
+      </section>
+
+      {/* 2. Main Working & Learning Sections Below the Initial Hero View (Opaque Surface Covering Hero Video on Scroll) */}
+      <div
+        id="landing-main-sections"
+        className="relative z-10 w-full scroll-mt-20 border-t border-[#172554]/8 bg-[#F5F9FF] shadow-[0_-18px_45px_rgba(23,37,84,0.08)] dark:border-white/10 dark:bg-[#070E24] dark:shadow-[0_-18px_45px_rgba(0,0,0,0.45)]"
+      >
+        <div className="mx-auto max-w-[1280px] px-4 pt-6 pb-20 sm:px-6 lg:px-8">
+        {/* Subtle Single-Line Announcement (Crisp, Zero Blur) */}
+        {appSettings.homepageSettings.showAnnouncementBanner && (
+          <div className="mt-4 rounded-2xl border border-[#172554]/12 bg-[#E7F5FF] px-4 py-2 text-center text-xs font-medium text-[#172554] dark:border-[#BFE8FF]/18 dark:bg-[#0F1736] dark:text-[#BFE8FF]">
+            {language === 'bn'
+              ? appSettings.homepageSettings.announcementBannerBn
+              : appSettings.homepageSettings.announcementBannerEn}
+          </div>
+        )}
 
       {/* Firebase-Connected Emergency / Warning / Media Notice Banners */}
       {priorityNotices.length > 0 && (
@@ -361,7 +564,7 @@ export const LandingPage: React.FC = () => {
                 </div>
 
                 {isVideoExpanded && notice.videoUrl && (
-                  <div className="mt-4 overflow-hidden rounded-2xl border border-black/10 bg-black dark:border-white/15">
+                  <div className="smooth-fade-in mt-4 overflow-hidden rounded-2xl border border-black/10 bg-black dark:border-white/15">
                     {embedUrl ? (
                       <div className="aspect-video w-full">
                         <iframe
@@ -386,18 +589,19 @@ export const LandingPage: React.FC = () => {
 
       {/* Compact Standard Notice Strip (Firebase-synced normal notices) */}
       {activeInfoNotice && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#172554]/12 bg-white px-4 py-2.5 text-xs dark:border-white/12 dark:bg-[#0F1736]">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#172554] px-2 py-0.5 text-[10px] font-bold text-white dark:bg-[#BFE8FF] dark:text-[#172554]">
-              <Megaphone className="h-3 w-3" />
-              <span>{language === 'bn' ? 'নোটিশ' : 'NOTICE'}</span>
-            </span>
-            <p className="truncate font-semibold text-[#172033] dark:text-white">
-              {language === 'bn'
-                ? `${activeInfoNotice.titleBn || activeInfoNotice.title}: ${activeInfoNotice.contentBn || activeInfoNotice.content}`
-                : `${activeInfoNotice.title}: ${activeInfoNotice.content}`}
-            </p>
-          </div>
+        <ScrollReveal variant="soft" className="mt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#172554]/12 bg-white px-4 py-2.5 text-xs dark:border-white/12 dark:bg-[#0F1736]">
+            <div key={activeInfoNotice.announcementId} className="smooth-fade-in flex min-w-0 flex-1 items-center gap-2.5">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#172554] px-2 py-0.5 text-[10px] font-bold text-white dark:bg-[#BFE8FF] dark:text-[#172554]">
+                <Megaphone className="h-3 w-3" />
+                <span>{language === 'bn' ? 'নোটিশ' : 'NOTICE'}</span>
+              </span>
+              <p className="truncate font-semibold text-[#172033] dark:text-white">
+                {language === 'bn'
+                  ? `${activeInfoNotice.titleBn || activeInfoNotice.title}: ${activeInfoNotice.contentBn || activeInfoNotice.content}`
+                  : `${activeInfoNotice.title}: ${activeInfoNotice.content}`}
+              </p>
+            </div>
           {standardNotices.length > 1 && (
             <div className="flex shrink-0 items-center gap-1">
               <button
@@ -423,48 +627,46 @@ export const LandingPage: React.FC = () => {
               </button>
             </div>
           )}
-        </div>
+          </div>
+        </ScrollReveal>
       )}
 
-      {/* Personalized Study Dashboard & Streak Counter Bar */}
-      <section className="mt-4 glass-surface flex flex-wrap items-center justify-between gap-4 rounded-3xl px-5 py-4 sm:px-6">
+      {/* Calm Student Study Hub Bar */}
+      <ScrollReveal variant="soft" delay={40} className="mt-4">
+        <section className="glass-surface flex flex-wrap items-center justify-between gap-4 rounded-3xl px-5 py-4 sm:px-6">
         <div className="flex items-center gap-3.5">
-          <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-orange-500 to-amber-500 text-white shadow-[0_6px_18px_rgba(249,115,22,0.35)]">
-            <Flame className="h-5 w-5 fill-current" />
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#172554] text-white shadow-sm dark:bg-[#BFE8FF] dark:text-[#172554]">
+            <BookOpen className="h-5 w-5" />
           </div>
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-orange-600 dark:text-amber-300">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
               {activeStudentName
                 ? language === 'bn'
                   ? `স্বাগতম, ${activeStudentName}`
                   : `Welcome, ${activeStudentName}`
                 : language === 'bn'
-                  ? 'দৈনিক পড়াশোনার স্ট্রিক'
-                  : 'Daily Study Streak'}
+                  ? 'শিক্ষার্থীর পাঠ্যক্রম কেন্দ্র'
+                  : 'Student Study Hub'}
             </p>
             <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
-              <span className="font-display font-mono-nums text-lg font-extrabold text-[#172033] dark:text-white">
-                {streakDays} {language === 'bn' ? 'দিন' : streakDays === 1 ? 'Day' : 'Days'}
-              </span>
-              <span className="text-xs font-medium text-[#64748B] dark:text-slate-400">
-                · {studentXp} XP
-              </span>
-              {activeClassObj && (
-                <span className="text-xs font-bold text-[#172554] dark:text-[#BFE8FF]">
-                  · {language === 'bn' ? activeClassObj.titleBn : activeClassObj.title}
+              {activeClassObj ? (
+                <span className="font-display text-base font-extrabold text-[#172033] dark:text-white">
+                  {language === 'bn' ? activeClassObj.titleBn : activeClassObj.title}
                   {activeGroupMeta
                     ? ` (${language === 'bn' ? activeGroupMeta.titleBn : activeGroupMeta.titleEn.split(' / ')[0]})`
                     : ''}
                 </span>
-              )}
-              {userProfile ? (
-                <span className="text-xs font-semibold text-[#263B91] dark:text-[#BFE8FF]">
-                  · {studentBadgesCount} {language === 'bn' ? 'ব্যাজ' : 'Badges'} · {studentTrophiesCount}{' '}
-                  {language === 'bn' ? 'ট্রফি' : 'Trophies'}
-                </span>
               ) : (
+                <span className="font-display text-base font-extrabold text-[#172033] dark:text-white">
+                  {language === 'bn' ? 'ষষ্ঠ থেকে দশম শ্রেণি · এনসিটিবি' : 'Class 6 to 10 · NCTB'}
+                </span>
+              )}
+              {!userProfile && (
                 <span className="text-xs text-[#64748B] dark:text-slate-400">
-                  · {language === 'bn' ? 'স্ট্রিক ও ট্রফি সেভ করতে প্রোফাইল খুলুন' : 'Create a profile to save streaks & trophies'}
+                  ·{' '}
+                  {language === 'bn'
+                    ? 'পাঠ অগ্রগতি ও নোট সংরক্ষণে প্রোফাইল খুলুন'
+                    : 'Create a profile to save progress & notes'}
                 </span>
               )}
             </div>
@@ -493,125 +695,272 @@ export const LandingPage: React.FC = () => {
             onClick={openOnboardingModal}
             className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2 text-xs font-semibold text-[#172554] transition hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
           >
-            <Layers className="h-4 w-4" />
-            <span>{language === 'bn' ? 'শ্রেণি ও বিভাগ' : 'Setup / Class'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate('/leaderboard')}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2 text-xs font-semibold text-[#172554] transition hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
-          >
-            <Trophy className="h-4 w-4 text-amber-500" />
-            <span>{language === 'bn' ? 'লিডারবোর্ড' : 'Leaderboard'}</span>
+            <RefreshCw className="h-4 w-4" />
+            <span>
+              {activeClassObj
+                ? language === 'bn'
+                  ? 'শ্রেণি পরিবর্তন'
+                  : 'Change Class'
+                : language === 'bn'
+                  ? 'শ্রেণি ও বিভাগ'
+                  : 'Setup / Class'}
+            </span>
           </button>
           <button
             type="button"
             onClick={() => (userProfile ? navigate('/dashboard') : openStudentModal('create'))}
             className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#172554] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
           >
-            <Trophy className="h-4 w-4" />
+            <UserCheck className="h-4 w-4" />
             <span>
               {userProfile
                 ? language === 'bn'
-                  ? 'ট্রফি রুম ও প্রোফাইল'
-                  : 'My Trophy Room'
+                  ? 'আমার ড্যাশবোর্ড'
+                  : 'My Dashboard'
                 : language === 'bn'
-                  ? 'নতুন প্রোফাইল / স্ট্রিক'
+                  ? 'প্রোফাইল তৈরি'
                   : 'Create Profile'}
             </span>
           </button>
         </div>
-      </section>
+        </section>
+      </ScrollReveal>
 
-      {/* CLASS-FIRST PRIMARY SELECTION (Class 6 – 10 upfront) */}
-      <section className="mt-6">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="font-display text-2xl font-extrabold tracking-tight text-[#172033] sm:text-3xl dark:text-white">
-              {language === 'bn' ? 'তোমার শ্রেণি নির্বাচন করো (৬ষ্ঠ – ১০ম)' : 'Select Your Class (Class 6 to 10)'}
-            </h1>
-            <p className="mt-1 text-xs text-[#64748B] sm:text-sm dark:text-slate-400">
-              {language === 'bn'
-                ? '২ ক্লিকে অধ্যায়ভিত্তিক বেসিক থেকে প্রো ক্লাস, ওয়ান-শট রিভিশন ও নোটস শুরু করো'
-                : 'Pick your class to browse all NCTB compulsory & optional subjects, chapter classes, and notes.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={openPopup}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#263B91] hover:underline dark:text-[#BFE8FF] whitespace-nowrap"
-          >
-            <span>{language === 'bn' ? 'দ্রুত শ্রেণি ও বিষয় পপআপ খুলুন' : 'Open Class & Subject Popup'}</span>
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
+      {/* DEDICATED ACTIVE-CLASS HUB OR CLASS PICKER (Strict Class Isolation when activeClassObj is set) */}
+      {activeClassObj ? (
+        <section className="mt-6">
+          <ScrollReveal variant="soft">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <div className="inline-flex items-center gap-2 rounded-xl bg-[#E7F5FF] px-3 py-1 text-[11px] font-bold text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
+                <Layers className="h-3.5 w-3.5" />
+                <span>
+                  {language === 'bn'
+                    ? `${activeClassObj.titleBn}-এর জন্য নির্ধারিত পাঠ্যক্রম`
+                    : `Dedicated ${activeClassObj.title} Study Hub`}
+                </span>
+              </div>
+              <h2 className="font-display mt-2 text-2xl font-extrabold tracking-tight text-[#172033] sm:text-3xl dark:text-white">
+                {language === 'bn'
+                  ? `${activeClassObj.titleBn} — বিষয় ও অধ্যায়সমূহ`
+                  : `${activeClassObj.title} — Subject Categories & Sections`}
+              </h2>
+              <p className="mt-1 text-xs text-[#64748B] sm:text-sm dark:text-slate-400">
+                {language === 'bn'
+                  ? 'বিষয় নির্বাচন করে গদ্য, পদ্য, সহপাঠ বা অধ্যায়ভিত্তিক প্রতিটি ক্লাস দেখুন।'
+                  : 'Choose a subject below to explore distinct sections, topics, and all individual classes.'}
+              </p>
+            </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          {classes.map((cls) => {
-            const meta = getClassMeta(cls.classId);
-            const subjCount = subjects.filter((s) => s.classId === cls.classId).length;
-            const lesCount = lessons.filter((l) => l.classId === cls.classId).length;
-            const isMyClass = activeStudentClassId === cls.classId;
-            const targetPath =
-              isMyClass && activeGroup
-                ? `/classes/${cls.classId}?group=${activeGroup}`
-                : `/classes/${cls.classId}`;
-
-            return (
+            <div className="flex flex-wrap items-center gap-2">
               <button
-                key={cls.classId}
                 type="button"
-                onClick={() => navigate(targetPath)}
-                className={`glass-surface group flex flex-col justify-between rounded-3xl p-5 text-left transition duration-200 hover:-translate-y-1 hover:border-[#263B91]/45 hover:shadow-lg active:scale-[0.98] ${
-                  isMyClass ? 'ring-2 ring-[#263B91] dark:ring-[#BFE8FF]' : ''
+                onClick={openOnboardingModal}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2 text-xs font-bold text-[#172554] transition hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>{language === 'bn' ? 'শ্রেণি পরিবর্তন করুন' : 'Change Class'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(
+                    `/classes/${activeClassObj.classId}${activeGroup ? `?group=${activeGroup}` : ''}`
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#172554] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
+              >
+                <span>{language === 'bn' ? 'সব বিষয় দেখুন' : 'All Subjects'}</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            </div>
+          </ScrollReveal>
+
+          {/* Subject Category Filter Pills */}
+          <div className="mt-4 flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+            {(
+              [
+                ['all', language === 'bn' ? 'সকল বিষয়' : 'All Subjects'],
+                ['compulsory', language === 'bn' ? 'আবশ্যিক' : 'Compulsory'],
+                ['optional', language === 'bn' ? 'ঐচ্ছিক' : 'Optional'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setDedicatedFilter(id)}
+                className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+                  dedicatedFilter === id
+                    ? 'bg-[#172554] text-white shadow-xs dark:bg-[#BFE8FF] dark:text-[#172554]'
+                    : 'border border-[#172554]/15 bg-white/80 text-[#64748B] hover:text-[#172554] dark:border-white/15 dark:bg-slate-900/75 dark:text-slate-300'
                 }`}
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br ${meta.gradient} font-display font-mono-nums text-xl font-black text-white shadow-sm transition-transform group-hover:scale-105`}
-                    >
-                      {meta.numeral}
-                    </span>
-                    <span className="text-[11px] font-semibold text-[#263B91] dark:text-[#BFE8FF]">
-                      {isMyClass
-                        ? language === 'bn'
-                          ? 'তোমার শ্রেণি'
-                          : 'Your Class'
-                        : language === 'bn'
-                          ? meta.levelBn
-                          : meta.levelEn}
-                    </span>
-                  </div>
-
-                  <h2 className="font-display mt-4 text-lg font-extrabold text-[#172033] transition-colors group-hover:text-[#263B91] dark:text-white dark:group-hover:text-[#BFE8FF]">
-                    {language === 'bn' ? cls.titleBn : cls.title}
-                  </h2>
-                  <p className="mt-0.5 text-xs font-medium text-[#64748B] dark:text-slate-400">
-                    {language === 'bn' ? cls.title : cls.titleBn}
-                  </p>
-                  <p className="mt-2 font-mono-nums text-[11px] text-[#64748B] dark:text-slate-400">
-                    {subjCount} {language === 'bn' ? 'বিষয়' : 'subjects'} · {lesCount}{' '}
-                    {language === 'bn' ? 'টি ক্লাস' : 'lessons'}
-                  </p>
-                </div>
-
-                <div className="mt-5 flex items-center justify-between border-t border-[#172554]/10 pt-3 text-xs font-bold text-[#172554] dark:border-white/10 dark:text-[#BFE8FF]">
-                  <span>{language === 'bn' ? 'বিষয়সমূহ দেখুন' : 'Open Subjects'}</span>
-                  <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-                </div>
+                {label}
               </button>
-            );
-          })}
-        </div>
-      </section>
+            ))}
+            {isActiveSenior &&
+              GROUP_OPTIONS.map((grp) => (
+                <button
+                  key={grp.id}
+                  type="button"
+                  onClick={() => setDedicatedFilter(grp.id)}
+                  className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+                    dedicatedFilter === grp.id
+                      ? 'bg-[#172554] text-white shadow-xs dark:bg-[#BFE8FF] dark:text-[#172554]'
+                      : 'border border-[#172554]/15 bg-white/80 text-[#64748B] hover:text-[#172554] dark:border-white/15 dark:bg-slate-900/75 dark:text-slate-300'
+                  }`}
+                >
+                  {language === 'bn' ? grp.titleBn : grp.titleEn}
+                </button>
+              ))}
+          </div>
 
-      {/* Calm Search & AI Tutor Spotlight */}
-      <section className="mt-8 glass-surface rounded-3xl p-6 sm:p-8">
+          <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            {dedicatedSubjects.slice(0, 8).map((subj, idx) => {
+              const { icon: Icon, badgeClass } = getSubjectVisual(subj.subjectId, subj.title);
+              const subjTopics = topics.filter((tp) => tp.subjectId === subj.subjectId);
+              const subjLessonsCount = lessons.filter((l) => l.subjectId === subj.subjectId).length;
+              return (
+                <ScrollReveal key={subj.subjectId} variant="card" delay={idx * 45} className="h-full">
+                  <div className="glass-surface group flex h-full flex-col justify-between rounded-2xl p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-[#263B91]/45 hover:shadow-md">
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/classes/${activeClassObj.classId}/${subj.subjectId}`)}
+                    className="text-left"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className={`flex h-11 w-11 items-center justify-center rounded-xl ${badgeClass}`}>
+                        <Icon className="h-5 w-5" />
+                      </div>
+                      <span className="font-mono-nums text-[11px] font-bold text-[#263B91] dark:text-[#BFE8FF]">
+                        {subjLessonsCount} {language === 'bn' ? 'ক্লাস' : 'classes'}
+                      </span>
+                    </div>
+                    <h2 className="font-display mt-3 text-base font-extrabold text-[#172033] group-hover:text-[#263B91] dark:text-white dark:group-hover:text-[#BFE8FF]">
+                      {language === 'bn' ? subj.titleBn : subj.title}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-400">
+                      {language === 'bn' ? subj.title : subj.titleBn}
+                    </p>
+                  </button>
+
+                  {subjTopics.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {subjTopics.slice(0, 3).map((tp) => (
+                        <button
+                          key={tp.topicId}
+                          type="button"
+                          onClick={() =>
+                            navigate(
+                              `/classes/${activeClassObj.classId}/${subj.subjectId}?section=${encodeURIComponent(tp.topicId)}`
+                            )
+                          }
+                          className="rounded-lg border border-[#172554]/12 bg-[#E7F5FF]/70 px-2 py-1 text-[10px] font-bold text-[#172554] hover:bg-[#BFE8FF] dark:border-white/10 dark:bg-slate-800 dark:text-[#BFE8FF]"
+                        >
+                          {language === 'bn' ? tp.titleBn : tp.title}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/classes/${activeClassObj.classId}/${subj.subjectId}`)}
+                    className="mt-3 flex items-center justify-between border-t border-[#172554]/10 pt-2.5 text-xs font-bold text-[#263B91] dark:border-white/10 dark:text-[#BFE8FF]"
+                  >
+                    <span>{language === 'bn' ? 'সেকশন ও ক্লাস দেখুন' : 'Explore Sections'}</span>
+                    <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+                  </button>
+                  </div>
+                </ScrollReveal>
+              );
+            })}
+          </div>
+        </section>
+      ) : (
+        <section className="mt-6">
+          <ScrollReveal variant="soft">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 className="font-display text-2xl font-extrabold tracking-tight text-[#172033] sm:text-3xl dark:text-white">
+                  {language === 'bn' ? 'তোমার শ্রেণি নির্বাচন করো (৬ষ্ঠ – ১০ম)' : 'Select Your Class (Class 6 to 10)'}
+                </h2>
+                <p className="mt-1 text-xs text-[#64748B] sm:text-sm dark:text-slate-400">
+                  {language === 'bn'
+                    ? '২ ক্লিকে অধ্যায়ভিত্তিক বেসিক থেকে প্রো ক্লাস, ওয়ান-শট রিভিশন ও নোটস শুরু করো'
+                    : 'Pick your class to browse all NCTB compulsory & optional subjects, chapter classes, and notes.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openPopup}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#263B91] hover:underline dark:text-[#BFE8FF] whitespace-nowrap"
+              >
+                <span>{language === 'bn' ? 'দ্রুত শ্রেণি ও বিষয় পপআপ খুলুন' : 'Open Class & Subject Popup'}</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </ScrollReveal>
+
+          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            {classes.map((cls, idx) => {
+              const meta = getClassMeta(cls.classId);
+              const subjCount = subjects.filter((s) => s.classId === cls.classId).length;
+              const lesCount = lessons.filter((l) => l.classId === cls.classId).length;
+
+              return (
+                <ScrollReveal key={cls.classId} variant="card" delay={idx * 55} className="h-full">
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/classes/${cls.classId}`)}
+                    className="glass-surface group flex h-full w-full flex-col justify-between rounded-3xl p-5 text-left transition-all duration-200 hover:-translate-y-1 hover:border-[#263B91]/45 hover:shadow-lg active:scale-[0.98]"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br ${meta.gradient} font-display font-mono-nums text-xl font-black text-white shadow-sm transition-transform group-hover:scale-105`}
+                        >
+                          {meta.numeral}
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#263B91] dark:text-[#BFE8FF]">
+                          {language === 'bn' ? meta.levelBn : meta.levelEn}
+                        </span>
+                      </div>
+
+                      <h2 className="font-display mt-4 text-lg font-extrabold text-[#172033] transition-colors group-hover:text-[#263B91] dark:text-white dark:group-hover:text-[#BFE8FF]">
+                        {language === 'bn' ? cls.titleBn : cls.title}
+                      </h2>
+                      <p className="mt-0.5 text-xs font-medium text-[#64748B] dark:text-slate-400">
+                        {language === 'bn' ? cls.title : cls.titleBn}
+                      </p>
+                      <p className="mt-2 font-mono-nums text-[11px] text-[#64748B] dark:text-slate-400">
+                        {subjCount} {language === 'bn' ? 'বিষয়' : 'subjects'} · {lesCount}{' '}
+                        {language === 'bn' ? 'টি ক্লাস' : 'lessons'}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 flex items-center justify-between border-t border-[#172554]/10 pt-3 text-xs font-bold text-[#172554] dark:border-white/10 dark:text-[#BFE8FF]">
+                      <span>{language === 'bn' ? 'বিষয়সমূহ দেখুন' : 'Open Subjects'}</span>
+                      <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+                    </div>
+                  </button>
+                </ScrollReveal>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Calm Search, Direct Navigation & AI Tutor Spotlight */}
+      <ScrollReveal variant="default" className="mt-8">
+        <section className="glass-surface rounded-3xl p-6 sm:p-8">
         <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12">
           <div className="lg:col-span-7">
             <p className="text-xs font-semibold tracking-wide text-[#263B91] dark:text-[#BFE8FF]">
-              {t(language, 'heroBadge')}
+              {activeClassObj
+                ? `${language === 'bn' ? activeClassObj.titleBn : activeClassObj.title} · ${language === 'bn' ? 'এনসিটিবি লার্নিং হাব' : 'NCTB Learning Hub'}`
+                : t(language, 'heroBadge')}
             </p>
             <h2 className="font-display mt-2 text-2xl font-extrabold leading-[1.18] text-[#172033] sm:text-3xl dark:text-white text-balance">
               {language === 'bn'
@@ -619,9 +968,13 @@ export const LandingPage: React.FC = () => {
                 : appSettings.homepageSettings.heroTitleEn}
             </h2>
             <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-[#64748B] dark:text-slate-300">
-              {language === 'bn'
-                ? appSettings.homepageSettings.heroSubtitleBn
-                : appSettings.homepageSettings.heroSubtitleEn}
+              {activeClassObj
+                ? language === 'bn'
+                  ? `${activeClassObj.titleBn}-এর বিষয়, গদ্য-পদ্য-সহপাঠ ও অধ্যায়ভিত্তিক সকল ক্লাস ও AI টিউটর এখন এক জায়গায়।`
+                  : `Fast, distraction-free ${activeClassObj.title} video classes organized by subject, section, and topic with AI support.`
+                : language === 'bn'
+                  ? appSettings.homepageSettings.heroSubtitleBn
+                  : appSettings.homepageSettings.heroSubtitleEn}
             </p>
 
             {/* Instant Search */}
@@ -632,13 +985,19 @@ export const LandingPage: React.FC = () => {
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={t(language, 'searchPlaceholder')}
+                  placeholder={
+                    activeClassObj
+                      ? language === 'bn'
+                        ? `${activeClassObj.titleBn}-এর বিষয়, বিভাগ বা ক্লাস খুঁজুন...`
+                        : `Search ${activeClassObj.title} subjects, sections, or classes...`
+                      : t(language, 'searchPlaceholder')
+                  }
                   className="w-full bg-transparent text-base sm:text-sm text-[#172033] placeholder:text-[#64748B] focus:outline-none dark:text-white"
                 />
               </div>
 
               {searchQuery.trim().length > 0 && (
-                <div className="absolute left-0 right-0 top-full z-30 mt-2 rounded-2xl border border-[#172554]/12 bg-white p-2 shadow-xl dark:border-white/15 dark:bg-[#0F1736]">
+                <div className="smooth-fade-in absolute left-0 right-0 top-full z-30 mt-2 rounded-2xl border border-[#172554]/12 bg-white p-2 shadow-xl dark:border-white/15 dark:bg-[#0F1736]">
                   {searchResults.length === 0 ? (
                     <p className="px-3 py-2 text-xs text-[#64748B]">{t(language, 'noResults')}</p>
                   ) : (
@@ -664,35 +1023,73 @@ export const LandingPage: React.FC = () => {
             <div className="mt-5 flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={openPopup}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#172554] px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
+                onClick={() =>
+                  activeClassObj
+                    ? navigate(
+                        `/classes/${activeClassObj.classId}${activeGroup ? `?group=${activeGroup}` : ''}`
+                      )
+                    : openPopup()
+                }
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#172554] px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
               >
-                <span>{t(language, 'heroCtaPrimary')}</span>
+                <span>
+                  {activeClassObj
+                    ? language === 'bn'
+                      ? `${activeClassObj.titleBn} শুরু করুন`
+                      : `Open ${activeClassObj.title} Learn`
+                    : t(language, 'heroCtaPrimary')}
+                </span>
                 <ArrowRight className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={() => openAiWithLesson(null)}
-                className="inline-flex items-center gap-2 rounded-xl border border-[#172554]/20 bg-white/85 px-5 py-3 text-sm font-semibold text-[#172554] transition hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800/80 dark:text-white dark:hover:bg-slate-800"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#172554]/20 bg-white/85 px-5 py-3 text-sm font-semibold text-[#172554] transition hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800/80 dark:text-white dark:hover:bg-slate-800"
               >
                 <Bot className="h-4 w-4" />
                 <span>{language === 'bn' ? 'AI টিউটর খুলুন' : 'Open AI Tutor'}</span>
               </button>
             </div>
+
+            {/* Direct Navigation to Relevant Sections & Classes */}
+            {heroQuickLinks.length > 0 && (
+              <div className="mt-5 border-t border-[#172554]/10 pt-4 dark:border-white/10">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
+                  {language === 'bn' ? 'সরাসরি বিভাগ ও ক্লাসে যান' : 'Direct Jump to Sections & Classes'}
+                </p>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {heroQuickLinks.map((ql) => (
+                    <button
+                      key={ql.id}
+                      type="button"
+                      onClick={() => navigate(ql.path)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#172554]/12 bg-white/90 px-3 py-1.5 text-xs font-semibold text-[#172033] transition hover:border-[#263B91] hover:bg-[#E7F5FF] dark:border-white/12 dark:bg-slate-800/85 dark:text-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 text-[#263B91] dark:text-[#BFE8FF]" />
+                      <span className="max-w-[200px] truncate">{ql.label}</span>
+                      <span className="rounded bg-[#E7F5FF] px-1.5 py-0.5 text-[10px] font-bold text-[#172554] dark:bg-slate-900 dark:text-[#BFE8FF]">
+                        {ql.badge}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Right Quick Study Highlight Card */}
-          <div className="lg:col-span-5">
+          {/* Right Quick Study Highlight Card with Subtle Scroll Parallax */}
+          <div ref={spotlightCardRef} className="lg:col-span-5">
             <button
               type="button"
               onClick={() => openAiWithLesson(null)}
               className="group relative block w-full overflow-hidden rounded-2xl border border-[#172554]/10 bg-[#091332] text-left shadow-md"
             >
-              <img
+              <motion.img
                 src={HERO_WORKSPACE_IMAGE}
                 alt="ASA,LEARN AI Personal Tutor"
                 referrerPolicy="no-referrer"
-                className="h-56 w-full object-cover opacity-80 transition duration-300 group-hover:scale-105"
+                style={prefersReducedMotion ? undefined : { y: spotlightImageY }}
+                className="h-60 w-full scale-110 object-cover opacity-80 transition duration-300 group-hover:scale-[1.14]"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#091332] via-[#091332]/40 to-transparent" />
               <div className="absolute bottom-0 left-0 right-0 p-5 text-white">
@@ -709,37 +1106,50 @@ export const LandingPage: React.FC = () => {
             </button>
           </div>
         </div>
-      </section>
+        </section>
+      </ScrollReveal>
 
       {/* Dynamic Categories Strip */}
       {categories.length > 0 && (
         <section className="mt-8">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {categories.map((cat) => {
+            {categories.map((cat, idx) => {
               const Icon = getCategoryIcon(cat.icon);
-              const count = lessons.filter((l) => l.category === cat.categoryId).length;
+              const count = scopedLessons.filter((l) => l.category === cat.categoryId).length;
               return (
-                <button
+                <ScrollReveal
                   key={cat.categoryId}
-                  type="button"
-                  onClick={() => navigate(`/classes?cat=${encodeURIComponent(cat.categoryId)}`)}
-                  className="glass-surface flex items-start gap-3.5 rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-[#263B91]/40"
+                  variant="card"
+                  delay={idx * 65}
+                  className="h-full"
                 >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E7F5FF] text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
-                    <Icon className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-display text-sm font-bold text-[#172033] dark:text-white">
-                      {language === 'bn' ? cat.titleBn : cat.title}
-                    </h2>
-                    <p className="mt-1 line-clamp-2 text-xs text-[#64748B] dark:text-slate-400">
-                      {language === 'bn' ? cat.descriptionBn || cat.description : cat.description}
-                    </p>
-                    <p className="mt-2 font-mono-nums text-[11px] font-semibold text-[#263B91] dark:text-[#BFE8FF]">
-                      {count} {language === 'bn' ? 'টি পাঠ' : 'lessons'} →
-                    </p>
-                  </div>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate(
+                        activeClassId
+                          ? `/classes/${activeClassId}?cat=${encodeURIComponent(cat.categoryId)}`
+                          : `/classes?cat=${encodeURIComponent(cat.categoryId)}`
+                      )
+                    }
+                    className="glass-surface flex h-full w-full items-start gap-3.5 rounded-2xl p-5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[#263B91]/40"
+                  >
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E7F5FF] text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
+                      <Icon className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="font-display text-sm font-bold text-[#172033] dark:text-white">
+                        {language === 'bn' ? cat.titleBn : cat.title}
+                      </h2>
+                      <p className="mt-1 line-clamp-2 text-xs text-[#64748B] dark:text-slate-400">
+                        {language === 'bn' ? cat.descriptionBn || cat.description : cat.description}
+                      </p>
+                      <p className="mt-2 font-mono-nums text-[11px] font-semibold text-[#263B91] dark:text-[#BFE8FF]">
+                        {count} {language === 'bn' ? 'টি পাঠ' : 'lessons'} →
+                      </p>
+                    </div>
+                  </button>
+                </ScrollReveal>
               );
             })}
           </div>
@@ -749,47 +1159,50 @@ export const LandingPage: React.FC = () => {
       {/* Featured Lessons */}
       {featuredLessons.length > 0 && (
         <section className="mt-10">
-          <h2 className="font-display text-xl font-bold text-[#172033] sm:text-2xl dark:text-white">
-            {t(language, 'featuredLessons')}
-          </h2>
-          <p className="mt-1 text-xs text-[#64748B] sm:text-sm dark:text-slate-400">{t(language, 'featuredLessonsSub')}</p>
+          <ScrollReveal variant="soft">
+            <h2 className="font-display text-xl font-bold text-[#172033] sm:text-2xl dark:text-white">
+              {t(language, 'featuredLessons')}
+            </h2>
+            <p className="mt-1 text-xs text-[#64748B] sm:text-sm dark:text-slate-400">{t(language, 'featuredLessonsSub')}</p>
+          </ScrollReveal>
 
           <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {featuredLessons.map((les) => {
+            {featuredLessons.map((les, idx) => {
               const cls = classes.find((c) => c.classId === les.classId);
               const subj = subjects.find((s) => s.subjectId === les.subjectId);
               return (
-                <button
-                  key={les.lessonId}
-                  type="button"
-                  onClick={() => navigate(`/lesson/${les.lessonId}`)}
-                  className="glass-surface group overflow-hidden rounded-2xl text-left transition hover:-translate-y-0.5 active:scale-[0.98]"
-                >
-                  <div className="relative aspect-video w-full overflow-hidden bg-[#091332]">
-                    <img
-                      src={getYouTubeThumbnail(les.youtubeUrl, les.thumbnailUrl)}
-                      alt={language === 'bn' ? les.titleBn : les.title}
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover opacity-90 transition duration-300 group-hover:scale-105"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
-                    <div className="absolute bottom-3 right-3 flex h-8 w-8 items-center justify-center rounded-xl bg-white/95 text-[#172554] shadow-md">
-                      <Play className="h-3.5 w-3.5 fill-current" />
+                <ScrollReveal key={les.lessonId} variant="card" delay={(idx % 6) * 55} className="h-full">
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/lesson/${les.lessonId}`)}
+                    className="glass-surface group flex h-full w-full flex-col overflow-hidden rounded-2xl text-left transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.98]"
+                  >
+                    <div className="relative aspect-video w-full overflow-hidden bg-[#091332]">
+                      <img
+                        src={getYouTubeThumbnail(les.youtubeUrl, les.thumbnailUrl)}
+                        alt={language === 'bn' ? les.titleBn : les.title}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover opacity-90 transition duration-300 group-hover:scale-105"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
+                      <div className="absolute bottom-3 right-3 flex h-8 w-8 items-center justify-center rounded-xl bg-white/95 text-[#172554] shadow-md transition-transform duration-200 group-hover:scale-105">
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                      </div>
                     </div>
-                  </div>
-                  <div className="p-4">
-                    <div className="flex items-center gap-2 text-xs text-[#64748B] dark:text-slate-400">
-                      <span>{cls ? (language === 'bn' ? cls.titleBn : cls.title) : les.classId}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{subj ? (language === 'bn' ? subj.titleBn : subj.title) : ''}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{les.durationMinutes || 15} {t(language, 'minutes')}</span>
+                    <div className="flex-1 p-4">
+                      <div className="flex items-center gap-2 text-xs text-[#64748B] dark:text-slate-400">
+                        <span>{cls ? (language === 'bn' ? cls.titleBn : cls.title) : les.classId}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{subj ? (language === 'bn' ? subj.titleBn : subj.title) : ''}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{les.durationMinutes || 15} {t(language, 'minutes')}</span>
+                      </div>
+                      <h3 className="font-display mt-1.5 line-clamp-2 text-sm font-bold text-[#172033] dark:text-white">
+                        {language === 'bn' ? les.titleBn : les.title}
+                      </h3>
                     </div>
-                    <h3 className="font-display mt-1.5 line-clamp-2 text-sm font-bold text-[#172033] dark:text-white">
-                      {language === 'bn' ? les.titleBn : les.title}
-                    </h3>
-                  </div>
-                </button>
+                  </button>
+                </ScrollReveal>
               );
             })}
           </div>
@@ -798,36 +1211,40 @@ export const LandingPage: React.FC = () => {
 
       {/* Minimal AI Tutor Strip */}
       {appSettings.homepageSettings.showAiIntro && (
-        <section className="glass-surface mt-10 flex flex-col items-start justify-between gap-6 rounded-3xl p-6 sm:flex-row sm:items-center sm:p-8">
-          <div className="max-w-2xl">
-            <p className="text-xs font-semibold text-[#263B91] dark:text-[#BFE8FF]">
-              {language === 'bn' ? 'এআই পার্সোনাল টিউটর' : 'AI Personal Tutor'}
-            </p>
-            <h2 className="font-display mt-1 text-xl font-bold text-[#172033] sm:text-2xl dark:text-white">
-              {t(language, 'aiTutorIntroTitle')}
-            </h2>
-            <p className="mt-2 text-xs leading-relaxed text-[#64748B] sm:text-sm dark:text-slate-300">
-              {t(language, 'aiTutorIntroSub')}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => openAiWithLesson(null)}
-            className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-[#172554] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
-          >
-            <Bot className="h-4 w-4" />
-            <span>{t(language, 'openAiTutor')}</span>
-          </button>
-        </section>
+        <ScrollReveal variant="default" className="mt-10">
+          <section className="glass-surface flex flex-col items-start justify-between gap-6 rounded-3xl p-6 sm:flex-row sm:items-center sm:p-8">
+            <div className="max-w-2xl">
+              <p className="text-xs font-semibold text-[#263B91] dark:text-[#BFE8FF]">
+                {language === 'bn' ? 'এআই পার্সোনাল টিউটর' : 'AI Personal Tutor'}
+              </p>
+              <h2 className="font-display mt-1 text-xl font-bold text-[#172033] sm:text-2xl dark:text-white">
+                {t(language, 'aiTutorIntroTitle')}
+              </h2>
+              <p className="mt-2 text-xs leading-relaxed text-[#64748B] sm:text-sm dark:text-slate-300">
+                {t(language, 'aiTutorIntroSub')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openAiWithLesson(null)}
+              className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-[#172554] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
+            >
+              <Bot className="h-4 w-4" />
+              <span>{t(language, 'openAiTutor')}</span>
+            </button>
+          </section>
+        </ScrollReveal>
       )}
+        </div>
+      </div>
 
       {/* Quick Class & Subject Onboarding Popup Modal */}
       {showClassPopup && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 sm:items-center sm:p-4">
-          <div className="glass-surface flex max-h-[90dvh] w-full max-w-3xl flex-col rounded-t-3xl p-5 pb-safe shadow-2xl sm:rounded-3xl sm:p-7">
+          <div className="smooth-fade-in glass-surface flex max-h-[90dvh] w-full max-w-3xl flex-col rounded-t-3xl p-5 pb-safe shadow-2xl sm:rounded-3xl sm:p-7">
             <div className="flex items-center justify-between gap-3 border-b border-[#172554]/10 pb-4 dark:border-white/10">
               <div className="flex items-center gap-2.5">
-                {popupClassId ? (
+                {popupClassId && !activeClassId ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -1007,6 +1424,6 @@ export const LandingPage: React.FC = () => {
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };

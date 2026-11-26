@@ -1,18 +1,68 @@
-import React, { useState } from 'react';
-import { Globe, Menu, Moon, Sun, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Globe, Layers, Menu, Moon, Sun, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { t } from '../i18n/translations';
 import { BRAND_LOGO_PATH, getLogoContrastClass } from '../lib/utils';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export const Navbar: React.FC = () => {
-  const { language, setLanguage, theme, toggleTheme, userProfile, isAdmin, appSettings, route, navigate, openStudentModal } = useApp();
+  const {
+    language,
+    setLanguage,
+    theme,
+    toggleTheme,
+    userProfile,
+    activeClassId,
+    activeClass,
+    preferredGroup,
+    isAdmin,
+    appSettings,
+    route,
+    navigate,
+    openStudentModal,
+    openOnboardingModal,
+  } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const scrollBarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let rafId = 0;
+
+    const updateProgress = () => {
+      rafId = 0;
+      const bar = scrollBarRef.current;
+      if (!bar) return;
+      const doc = document.documentElement;
+      const maxScroll = Math.max(doc.scrollHeight - window.innerHeight, 0);
+      const ratio = maxScroll > 0 ? Math.min(Math.max(window.scrollY / maxScroll, 0), 1) : 0;
+      bar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+    };
+
+    const onScrollOrResize = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(updateProgress);
+      }
+    };
+
+    updateProgress();
+    window.addEventListener('scroll', onScrollOrResize, { passive: true });
+    window.addEventListener('resize', onScrollOrResize, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScrollOrResize);
+      window.removeEventListener('resize', onScrollOrResize);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [route]);
+
+  const isSeniorActive = activeClassId === 'class-9' || activeClassId === 'class-10';
+  const learnPath = activeClassId
+    ? `/classes/${activeClassId}${isSeniorActive && preferredGroup ? `?group=${preferredGroup}` : ''}`
+    : '/classes';
 
   const navItems = [
     { label: t(language, 'navHome'), path: '/' },
-    { label: t(language, 'navClasses'), path: '/classes' },
-    { label: language === 'bn' ? 'র‍্যাংকিং' : 'Leaderboard', path: '/leaderboard' },
+    { label: t(language, 'navClasses'), path: learnPath, matchPrefix: '/classes' },
     { label: t(language, 'navFeatures'), path: '/features' },
     ...(isAdmin ? [{ label: t(language, 'navAdmin'), path: '/admin' }] : []),
   ];
@@ -25,8 +75,19 @@ export const Navbar: React.FC = () => {
   const logoContrastClass = getLogoContrastClass(appSettings.branding.logoUrl);
 
   return (
-    <header className="glass-nav sticky top-0 z-40 w-full">
-      <div className="mx-auto flex max-w-[1320px] items-center justify-between gap-4 px-4 py-1.5 sm:px-6 lg:px-8">
+    <>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0 z-[45] h-[2.5px] bg-[#172554]/5 dark:bg-white/5"
+      >
+        <div
+          ref={scrollBarRef}
+          className="h-full w-full origin-left bg-[#263B91] will-change-transform dark:bg-[#BFE8FF]"
+          style={{ transform: 'scaleX(0)' }}
+        />
+      </div>
+      <header className="glass-nav sticky top-0 z-40 w-full">
+        <div className="mx-auto flex max-w-[1320px] items-center justify-between gap-4 px-4 py-1.5 sm:px-6 lg:px-8">
         {/* Zone 1: Logo 2x larger than brand typography + Dark/Light high contrast */}
         <button
           type="button"
@@ -46,10 +107,13 @@ export const Navbar: React.FC = () => {
         {/* Zone 2: Minimal Single-Line Desktop Nav Links */}
         <nav className="hidden items-center gap-6 text-sm font-medium text-[#172033]/80 dark:text-slate-200 md:flex">
           {navItems.map((item) => {
-            const active = route === item.path || (item.path !== '/' && route.startsWith(item.path));
+            const matchTarget = item.matchPrefix || item.path;
+            const active =
+              route === item.path ||
+              (matchTarget !== '/' && (route === matchTarget || route.startsWith(matchTarget)));
             return (
               <button
-                key={item.path}
+                key={item.matchPrefix || item.path}
                 type="button"
                 onClick={() => handleLink(item.path)}
                 className={`shrink-0 pb-0.5 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-[#263B91] ${
@@ -66,6 +130,18 @@ export const Navbar: React.FC = () => {
 
         {/* Zone 3: Quick Controls + Primary Action */}
         <div className="flex shrink-0 items-center gap-2">
+          {activeClass && (
+            <button
+              type="button"
+              onClick={openOnboardingModal}
+              title={language === 'bn' ? 'শ্রেণি পরিবর্তন করুন' : 'Change selected class'}
+              className="hidden items-center gap-1.5 rounded-xl border border-[#263B91]/20 bg-[#E7F5FF] px-2.5 py-2 text-xs font-bold text-[#172554] transition hover:bg-[#BFE8FF]/60 dark:border-[#BFE8FF]/20 dark:bg-slate-800 dark:text-[#BFE8FF] sm:inline-flex"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>{language === 'bn' ? activeClass.titleBn : activeClass.title}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => void setLanguage(language === 'bn' ? 'en' : 'bn')}
@@ -110,9 +186,27 @@ export const Navbar: React.FC = () => {
       {mobileOpen && (
         <div className="max-h-[80dvh] overflow-y-auto border-t border-[#172554]/10 bg-white px-4 py-4 dark:border-white/10 dark:bg-[#0A1128] md:hidden">
           <div className="flex flex-col gap-1.5">
+            {activeClass && (
+              <div className="mb-1 flex items-center justify-between rounded-2xl border border-[#172554]/12 bg-[#E7F5FF]/70 px-3.5 py-2.5 dark:border-[#BFE8FF]/15 dark:bg-slate-900">
+                <span className="text-xs font-bold text-[#172554] dark:text-[#BFE8FF]">
+                  {language === 'bn' ? activeClass.titleBn : activeClass.title}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    openOnboardingModal();
+                  }}
+                  className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#263B91] shadow-xs dark:bg-slate-800 dark:text-[#BFE8FF]"
+                >
+                  {language === 'bn' ? 'শ্রেণি পরিবর্তন' : 'Change Class'}
+                </button>
+              </div>
+            )}
+
             {navItems.map((item) => (
               <button
-                key={item.path}
+                key={item.matchPrefix || item.path}
                 type="button"
                 onClick={() => handleLink(item.path)}
                 className="flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[#172033] transition active:scale-[0.98] hover:bg-[#E7F5FF] dark:text-slate-100 dark:hover:bg-slate-800"
@@ -139,7 +233,7 @@ export const Navbar: React.FC = () => {
               className="mt-1 flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#172554] px-4 py-2.5 text-sm font-semibold text-white transition active:scale-[0.98] dark:bg-[#BFE8FF] dark:text-[#172554]"
             >
               {userProfile
-                ? `${userProfile.fullName.split(' ')[0]} · ${userProfile.xp || 50} XP`
+                ? userProfile.fullName.split(' ')[0]
                 : language === 'bn'
                   ? 'শিক্ষার্থী প্রোফাইল'
                   : 'Create / Restore Profile'}
@@ -171,6 +265,7 @@ export const Navbar: React.FC = () => {
           </div>
         </div>
       )}
-    </header>
+      </header>
+    </>
   );
 };

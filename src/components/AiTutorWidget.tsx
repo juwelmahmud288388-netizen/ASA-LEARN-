@@ -162,6 +162,7 @@ export const AiTutorWidget: React.FC = () => {
     language,
     firebaseUser,
     userProfile,
+    activeClassId,
     classes,
     subjects,
     appSettings,
@@ -171,7 +172,7 @@ export const AiTutorWidget: React.FC = () => {
     aiInitialMode,
   } = useApp();
 
-  const [selectedClass, setSelectedClass] = useState<string>(userProfile?.classId || 'class-9');
+  const [selectedClass, setSelectedClass] = useState<string>(activeClassId || userProfile?.classId || 'class-9');
   const [selectedSubject, setSelectedSubject] = useState<string>('Mathematics');
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
@@ -229,10 +230,10 @@ export const AiTutorWidget: React.FC = () => {
       setSelectedClass(aiContextLesson.classId);
       const subj = subjects.find((s) => s.subjectId === aiContextLesson.subjectId);
       if (subj) setSelectedSubject(subj.title);
-    } else if (userProfile?.classId) {
-      setSelectedClass(userProfile.classId);
+    } else if (activeClassId) {
+      setSelectedClass(activeClassId);
     }
-  }, [aiContextLesson, userProfile?.classId, subjects]);
+  }, [aiContextLesson, activeClassId, subjects]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -682,10 +683,11 @@ export const AiTutorWidget: React.FC = () => {
                 <select
                   value={selectedClass}
                   onChange={(e) => setSelectedClass(e.target.value)}
+                  disabled={Boolean(activeClassId)}
                   aria-label="Select class context"
-                  className="rounded-xl border border-[#172554]/15 bg-white/85 px-3 py-2 text-xs font-medium text-[#172033] dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                  className="rounded-xl border border-[#172554]/15 bg-white/85 px-3 py-2 text-xs font-medium text-[#172033] disabled:opacity-90 dark:border-white/15 dark:bg-slate-800 dark:text-white"
                 >
-                  {classes.map((c) => (
+                  {(activeClassId ? classes.filter((c) => c.classId === activeClassId) : classes).map((c) => (
                     <option key={c.classId} value={c.classId}>
                       {language === 'bn' ? c.titleBn : c.title}
                     </option>

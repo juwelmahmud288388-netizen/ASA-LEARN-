@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Bot, Grid2X2, Home, Trophy, User, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Bot, ChevronRight, FileText, Grid2X2, Home, RefreshCw, User, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { t } from '../i18n/translations';
 
@@ -10,6 +10,10 @@ export const MobileBottomNav: React.FC = () => {
     language,
     categories,
     classes,
+    subjects,
+    activeClassId,
+    activeClass,
+    preferredGroup,
     userProfile,
     aiDrawerOpen,
     openAiWithLesson,
@@ -23,10 +27,23 @@ export const MobileBottomNav: React.FC = () => {
     navigate(path);
   };
 
+  const isSeniorActive = activeClassId === 'class-9' || activeClassId === 'class-10';
+  const scopedClassSubjects = useMemo(() => {
+    if (!activeClassId) return [];
+    const base = subjects.filter((s) => s.classId === activeClassId);
+    if (!isSeniorActive || !preferredGroup) return base.slice(0, 6);
+    return base
+      .filter((s) => {
+        const groups = s.groups && s.groups.length > 0 ? s.groups : ['common'];
+        return groups.includes('common') || groups.includes(preferredGroup);
+      })
+      .slice(0, 6);
+  }, [subjects, activeClassId, isSeniorActive, preferredGroup]);
+
   const isHomeActive = route === '/' && !sheetOpen && !aiDrawerOpen;
   const isClassesActive = (route.startsWith('/classes') || sheetOpen) && !aiDrawerOpen;
-  const isRankActive = route === '/leaderboard' && !sheetOpen && !aiDrawerOpen;
-  const isDashActive = (route === '/dashboard' || route === '/login') && !sheetOpen && !aiDrawerOpen;
+  const isNotesActive = route.startsWith('/dashboard') && route.includes('tab=notes') && !sheetOpen && !aiDrawerOpen;
+  const isDashActive = (route === '/dashboard' || route === '/login') && !isNotesActive && !sheetOpen && !aiDrawerOpen;
 
   return (
     <>
@@ -42,7 +59,13 @@ export const MobileBottomNav: React.FC = () => {
           >
             <div className="flex items-center justify-between pb-3">
               <h2 className="font-display text-base font-bold text-[#172033] dark:text-white">
-                {language === 'bn' ? 'শ্রেণি ও বিষয়সমূহ' : 'Classes & Subjects'}
+                {activeClass
+                  ? language === 'bn'
+                    ? `${activeClass.titleBn} · বিষয়সমূহ`
+                    : `${activeClass.title} · Subjects`
+                  : language === 'bn'
+                    ? 'শ্রেণি ও বিষয়সমূহ'
+                    : 'Classes & Subjects'}
               </h2>
               <button
                 type="button"
@@ -54,21 +77,79 @@ export const MobileBottomNav: React.FC = () => {
               </button>
             </div>
 
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
-              {t(language, 'navClasses')}
-            </p>
-            <div className="mt-2 grid grid-cols-3 gap-2">
-              {classes.map((cls) => (
+            {activeClass ? (
+              <>
+                <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#172554]/12 bg-white px-3.5 py-2.5 dark:border-white/10 dark:bg-[#0F1736]">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
+                      {language === 'bn' ? 'নির্বাচিত শ্রেণি' : 'Active Class'}
+                    </p>
+                    <p className="font-display text-sm font-extrabold text-[#172033] dark:text-white">
+                      {language === 'bn' ? activeClass.titleBn : activeClass.title}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheetOpen(false);
+                      openOnboardingModal();
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#E7F5FF] px-3 py-1.5 text-xs font-bold text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>{language === 'bn' ? 'পরিবর্তন' : 'Change'}</span>
+                  </button>
+                </div>
+
+                <p className="mt-4 text-[11px] font-semibold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
+                  {language === 'bn' ? 'আপনার শ্রেণির বিষয়' : 'Subjects in Your Class'}
+                </p>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  {scopedClassSubjects.map((subj) => (
+                    <button
+                      key={subj.subjectId}
+                      type="button"
+                      onClick={() => handleNav(`/classes/${activeClass.classId}/${subj.subjectId}`)}
+                      className="flex min-h-[44px] items-center justify-between gap-2 rounded-xl border border-[#172554]/10 bg-white px-3 py-2 text-left text-xs font-semibold text-[#172033] active:scale-95 dark:border-white/10 dark:bg-[#0F1736] dark:text-white"
+                    >
+                      <span className="truncate">{language === 'bn' ? subj.titleBn : subj.title}</span>
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#263B91] dark:text-[#BFE8FF]" />
+                    </button>
+                  ))}
+                </div>
                 <button
-                  key={cls.classId}
                   type="button"
-                  onClick={() => handleNav(`/classes/${cls.classId}`)}
-                  className="min-h-[44px] rounded-xl border border-[#172554]/10 bg-white py-2.5 text-center text-xs font-semibold text-[#172033] active:scale-95 dark:border-white/10 dark:bg-[#0F1736] dark:text-white"
+                  onClick={() =>
+                    handleNav(
+                      `/classes/${activeClass.classId}${isSeniorActive && preferredGroup ? `?group=${preferredGroup}` : ''}`
+                    )
+                  }
+                  className="mt-2 flex min-h-[42px] w-full items-center justify-center rounded-xl bg-[#172554] py-2 text-xs font-bold text-white dark:bg-[#BFE8FF] dark:text-[#172554]"
                 >
-                  {language === 'bn' ? cls.titleBn : cls.title}
+                  {language === 'bn'
+                    ? `${activeClass.titleBn}-এর সব বিষয় দেখুন →`
+                    : `Browse All ${activeClass.title} Subjects →`}
                 </button>
-              ))}
-            </div>
+              </>
+            ) : (
+              <>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
+                  {t(language, 'navClasses')}
+                </p>
+                <div className="mt-2 grid grid-cols-3 gap-2">
+                  {classes.map((cls) => (
+                    <button
+                      key={cls.classId}
+                      type="button"
+                      onClick={() => handleNav(`/classes/${cls.classId}`)}
+                      className="min-h-[44px] rounded-xl border border-[#172554]/10 bg-white py-2.5 text-center text-xs font-semibold text-[#172033] active:scale-95 dark:border-white/10 dark:bg-[#0F1736] dark:text-white"
+                    >
+                      {language === 'bn' ? cls.titleBn : cls.title}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
 
             <p className="mt-4 text-[11px] font-semibold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
               {language === 'bn' ? 'শিক্ষণ ক্যাটাগরি' : 'Learning Tracks'}
@@ -78,24 +159,19 @@ export const MobileBottomNav: React.FC = () => {
                 <button
                   key={cat.categoryId}
                   type="button"
-                  onClick={() => handleNav(`/classes?cat=${encodeURIComponent(cat.categoryId)}`)}
+                  onClick={() =>
+                    handleNav(
+                      activeClassId
+                        ? `/classes/${activeClassId}?cat=${encodeURIComponent(cat.categoryId)}`
+                        : `/classes?cat=${encodeURIComponent(cat.categoryId)}`
+                    )
+                  }
                   className="flex min-h-[44px] items-center justify-between rounded-2xl border border-[#172554]/10 bg-white px-4 py-3 text-left text-xs font-semibold text-[#172033] active:scale-[0.99] dark:border-white/10 dark:bg-[#0F1736] dark:text-white"
                 >
                   <span>{language === 'bn' ? cat.titleBn : cat.title}</span>
                   <span className="text-[11px] text-[#64748B] dark:text-slate-400">→</span>
                 </button>
               ))}
-              <button
-                type="button"
-                onClick={() => handleNav('/leaderboard')}
-                className="flex min-h-[44px] items-center justify-between rounded-2xl border border-amber-500/30 bg-amber-50 px-4 py-3 text-left text-xs font-semibold text-amber-900 dark:border-amber-400/20 dark:bg-amber-950/60 dark:text-amber-200"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Trophy className="h-4 w-4 text-amber-500" />
-                  <span>{language === 'bn' ? 'লিডারবোর্ড ও ট্রফি' : 'Leaderboard & Trophies'}</span>
-                </span>
-                <span className="text-[11px]">→</span>
-              </button>
             </div>
           </div>
         </div>
@@ -138,7 +214,7 @@ export const MobileBottomNav: React.FC = () => {
               />
             </button>
 
-            {/* Tab 2: Classes */}
+            {/* Tab 2: Classes / Learn */}
             <button
               type="button"
               onClick={() => setSheetOpen(true)}
@@ -150,7 +226,9 @@ export const MobileBottomNav: React.FC = () => {
               }`}
             >
               <Grid2X2 className={`h-[18px] w-[18px] transition-transform ${isClassesActive ? 'scale-110' : ''}`} />
-              <span className="leading-tight">{language === 'bn' ? 'শ্রেণি' : 'Classes'}</span>
+              <span className="leading-tight">
+                {activeClass ? (language === 'bn' ? 'বিষয়' : 'Learn') : language === 'bn' ? 'শ্রেণি' : 'Classes'}
+              </span>
               <span
                 className={`h-1.5 w-1.5 rounded-full transition-opacity ${
                   isClassesActive ? 'bg-[#172554] opacity-100 dark:bg-[#BFE8FF]' : 'opacity-0'
@@ -188,22 +266,22 @@ export const MobileBottomNav: React.FC = () => {
               </span>
             </button>
 
-            {/* Tab 4: Leaderboard */}
+            {/* Tab 4: Study Notes */}
             <button
               type="button"
-              onClick={() => handleNav('/leaderboard')}
-              aria-current={isRankActive ? 'page' : undefined}
+              onClick={() => handleNav('/dashboard?tab=notes')}
+              aria-current={isNotesActive ? 'page' : undefined}
               className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-2xl py-1 text-[10px] font-bold transition active:scale-95 ${
-                isRankActive
+                isNotesActive
                   ? 'text-[#172554] dark:text-[#BFE8FF]'
                   : 'text-[#64748B] dark:text-slate-400'
               }`}
             >
-              <Trophy className={`h-[18px] w-[18px] transition-transform ${isRankActive ? 'scale-110' : ''}`} />
-              <span className="leading-tight">{language === 'bn' ? 'র‍্যাংক' : 'Rank'}</span>
+              <FileText className={`h-[18px] w-[18px] transition-transform ${isNotesActive ? 'scale-110' : ''}`} />
+              <span className="leading-tight">{language === 'bn' ? 'নোটস' : 'Notes'}</span>
               <span
                 className={`h-1.5 w-1.5 rounded-full transition-opacity ${
-                  isRankActive ? 'bg-[#172554] opacity-100 dark:bg-[#BFE8FF]' : 'opacity-0'
+                  isNotesActive ? 'bg-[#172554] opacity-100 dark:bg-[#BFE8FF]' : 'opacity-0'
                 }`}
               />
             </button>

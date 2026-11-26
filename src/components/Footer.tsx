@@ -1,14 +1,48 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Globe, Mail, Moon, Phone, Sun, UserCheck } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { ScrollReveal } from './ScrollReveal';
 import { t } from '../i18n/translations';
 import { BRAND_LOGO_PATH, getLogoContrastClass } from '../lib/utils';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export const Footer: React.FC = () => {
-  const { language, setLanguage, theme, toggleTheme, appSettings, navigate } = useApp();
+  const {
+    language,
+    setLanguage,
+    theme,
+    toggleTheme,
+    appSettings,
+    activeClassId,
+    activeClass,
+    preferredGroup,
+    subjects,
+    openOnboardingModal,
+    route,
+    navigate,
+  } = useApp();
+
+  const cleanRoute = route.split('?')[0] || '/';
+  const isLanding = cleanRoute === '/';
 
   const logoContrastClass = getLogoContrastClass(appSettings.branding.logoUrl);
+  const isSeniorActive = activeClassId === 'class-9' || activeClassId === 'class-10';
+  const learnPath = activeClassId
+    ? `/classes/${activeClassId}${isSeniorActive && preferredGroup ? `?group=${preferredGroup}` : ''}`
+    : '/classes';
+
+  const footerClassSubjects = useMemo(() => {
+    if (!activeClassId) return [];
+    const base = subjects.filter((s) => s.classId === activeClassId);
+    const scoped =
+      isSeniorActive && preferredGroup
+        ? base.filter((s) => {
+            const groups = s.groups && s.groups.length > 0 ? s.groups : ['common'];
+            return groups.includes('common') || groups.includes(preferredGroup);
+          })
+        : base;
+    return scoped.slice(0, 4);
+  }, [subjects, activeClassId, isSeniorActive, preferredGroup]);
 
   const contactsList =
     appSettings.branding.contacts && appSettings.branding.contacts.length > 0
@@ -24,9 +58,14 @@ export const Footer: React.FC = () => {
         ];
 
   return (
-    <footer className="mt-20 border-t border-[#172554]/10 bg-white dark:border-white/10 dark:bg-[#070E24]">
+    <footer
+      className={`relative z-10 border-t border-[#172554]/10 bg-white dark:border-white/10 dark:bg-[#070E24] ${
+        isLanding ? '' : 'mt-20'
+      }`}
+    >
       <div className="mx-auto max-w-[1320px] px-4 pt-12 pb-28 sm:px-6 md:pb-10 lg:px-8">
-        <div className="grid grid-cols-1 gap-10 md:grid-cols-12">
+        <ScrollReveal variant="soft">
+          <div className="grid grid-cols-1 gap-10 md:grid-cols-12">
           {/* Brand Info & Quick Toggles */}
           <div className="md:col-span-4">
             <div className="flex items-center gap-2.5">
@@ -63,27 +102,63 @@ export const Footer: React.FC = () => {
             </div>
           </div>
 
-          {/* Platform Links */}
+          {/* Platform Links (Scoped to Active Class when selected) */}
           <div className="md:col-span-2">
             <h3 className="font-display text-sm font-bold text-[#172033] dark:text-white">
-              {language === 'bn' ? 'প্ল্যাটফর্ম' : 'Platform'}
+              {activeClass
+                ? language === 'bn'
+                  ? activeClass.titleBn
+                  : activeClass.title
+                : language === 'bn'
+                  ? 'প্ল্যাটফর্ম'
+                  : 'Platform'}
             </h3>
             <ul className="mt-3 space-y-2.5 text-sm text-[#64748B] dark:text-slate-300">
               <li>
-                <button type="button" onClick={() => navigate('/classes')} className="hover:text-[#172554] dark:hover:text-[#BFE8FF]">
-                  {t(language, 'footerClasses')}
+                <button type="button" onClick={() => navigate(learnPath)} className="text-left hover:text-[#172554] dark:hover:text-[#BFE8FF]">
+                  {activeClass
+                    ? language === 'bn'
+                      ? `${activeClass.titleBn} বিষয়সমূহ`
+                      : `${activeClass.title} Subjects`
+                    : t(language, 'footerClasses')}
                 </button>
               </li>
-              <li>
-                <button type="button" onClick={() => navigate('/features')} className="hover:text-[#172554] dark:hover:text-[#BFE8FF]">
-                  {t(language, 'footerFeatures')}
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => navigate('/about')} className="hover:text-[#172554] dark:hover:text-[#BFE8FF]">
-                  {t(language, 'footerAbout')}
-                </button>
-              </li>
+              {footerClassSubjects.map((subj) => (
+                <li key={subj.subjectId}>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/classes/${activeClassId}/${subj.subjectId}`)}
+                    className="text-left hover:text-[#172554] dark:hover:text-[#BFE8FF]"
+                  >
+                    {language === 'bn' ? subj.titleBn : subj.title}
+                  </button>
+                </li>
+              ))}
+              {activeClass && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={openOnboardingModal}
+                    className="text-left font-semibold text-[#263B91] hover:underline dark:text-[#BFE8FF]"
+                  >
+                    {language === 'bn' ? 'শ্রেণি পরিবর্তন করুন' : 'Change Class'}
+                  </button>
+                </li>
+              )}
+              {!activeClass && (
+                <>
+                  <li>
+                    <button type="button" onClick={() => navigate('/features')} className="hover:text-[#172554] dark:hover:text-[#BFE8FF]">
+                      {t(language, 'footerFeatures')}
+                    </button>
+                  </li>
+                  <li>
+                    <button type="button" onClick={() => navigate('/about')} className="hover:text-[#172554] dark:hover:text-[#BFE8FF]">
+                      {t(language, 'footerAbout')}
+                    </button>
+                  </li>
+                </>
+              )}
               <li>
                 <button type="button" onClick={() => navigate('/dashboard')} className="hover:text-[#172554] dark:hover:text-[#BFE8FF]">
                   {t(language, 'navDashboard')}
@@ -98,6 +173,16 @@ export const Footer: React.FC = () => {
               {language === 'bn' ? 'নীতিমালা' : 'Legal & Portal'}
             </h3>
             <ul className="mt-3 space-y-2.5 text-sm text-[#64748B] dark:text-slate-300">
+              <li>
+                <button type="button" onClick={() => navigate('/features')} className="hover:text-[#172554] dark:hover:text-[#BFE8FF]">
+                  {t(language, 'footerFeatures')}
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => navigate('/about')} className="hover:text-[#172554] dark:hover:text-[#BFE8FF]">
+                  {t(language, 'footerAbout')}
+                </button>
+              </li>
               <li>
                 <button type="button" onClick={() => navigate('/privacy')} className="hover:text-[#172554] dark:hover:text-[#BFE8FF]">
                   {t(language, 'footerPrivacy')}
@@ -176,14 +261,17 @@ export const Footer: React.FC = () => {
               </div>
             </div>
           </div>
-        </div>
+          </div>
+        </ScrollReveal>
 
-        <div className="mt-10 flex flex-col items-center justify-between gap-4 border-t border-[#172554]/10 pt-6 text-xs text-[#64748B] sm:flex-row dark:border-white/10 dark:text-slate-400">
-          <p>
-            © {new Date().getFullYear()} {appSettings.branding.siteName}. {t(language, 'footerRights')}
-          </p>
-          <p>{language === 'bn' ? appSettings.branding.taglineBn : appSettings.branding.taglineEn}</p>
-        </div>
+        <ScrollReveal variant="soft" delay={80}>
+          <div className="mt-10 flex flex-col items-center justify-between gap-4 border-t border-[#172554]/10 pt-6 text-xs text-[#64748B] sm:flex-row dark:border-white/10 dark:text-slate-400">
+            <p>
+              © {new Date().getFullYear()} {appSettings.branding.siteName}. {t(language, 'footerRights')}
+            </p>
+            <p>{language === 'bn' ? appSettings.branding.taglineBn : appSettings.branding.taglineEn}</p>
+          </div>
+        </ScrollReveal>
       </div>
     </footer>
   );

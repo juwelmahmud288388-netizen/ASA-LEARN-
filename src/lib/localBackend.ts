@@ -1,5 +1,4 @@
 import { buildInitialSeedData, DEFAULT_APP_SETTINGS } from './defaultCurriculum';
-import { evaluateGamificationMilestones } from './gamification';
 import { createClientId } from './utils';
 import type {
   ActivityLog,
@@ -18,7 +17,6 @@ import type {
   ResourceItem,
   StudentNote,
   StudentProgress,
-  StudentPublicProfile,
   SubjectItem,
   TopicItem,
   UserProfile,
@@ -30,7 +28,6 @@ const ADMIN_AUTH_STORAGE_KEY = 'asa_local_admin_auth_v1';
 const ADMIN_SESSION_STORAGE_KEY = 'asa_local_admin_session_v1';
 const CO_ADMINS_STORAGE_KEY = 'asa_local_co_admins_v1';
 const CONTENT_OVERRIDES_KEY = 'asa_local_content_v1';
-const LIKES_STORAGE_KEY = 'asa_local_likes_v1';
 
 const DEFAULT_ADMIN_ACCESS_PASSWORD = 'ASA@Admin2026!';
 
@@ -52,11 +49,6 @@ interface LocalContentOverrides {
   upserts: Record<string, Record<string, Record<string, unknown>>>;
   deletes: Record<string, string[]>;
   activityLogs: ActivityLog[];
-}
-
-function getDhakaDateStr(offsetDays = 0): string {
-  const now = new Date(Date.now() + 6 * 60 * 60 * 1000 + offsetDays * 86_400_000);
-  return now.toISOString().slice(0, 10);
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -100,87 +92,6 @@ function loadStudentsMap(): Record<string, LocalStudentBundle> {
 
 function saveStudentsMap(map: Record<string, LocalStudentBundle>): void {
   writeJson(STUDENTS_STORAGE_KEY, map);
-}
-
-function loadLikesMap(): Record<string, string[]> {
-  return readJson<Record<string, string[]>>(LIKES_STORAGE_KEY, {});
-}
-
-function saveLikesMap(map: Record<string, string[]>): void {
-  writeJson(LIKES_STORAGE_KEY, map);
-}
-
-function getActorLikeKey(): string {
-  const stuUid = localStorage.getItem(ACTIVE_STUDENT_UID_KEY);
-  if (stuUid) return stuUid;
-  let browserId = localStorage.getItem('asa_browser_actor_id');
-  if (!browserId) {
-    browserId = createClientId('visitor');
-    localStorage.setItem('asa_browser_actor_id', browserId);
-  }
-  return browserId;
-}
-
-function recomputeStudentGamification(bundle: LocalStudentBundle): UserProfile {
-  const likesMap = loadLikesMap();
-  const likesCount = Math.max(
-    Number(bundle.profile.likesCount || 0),
-    (likesMap[bundle.profile.uid] || []).length
-  );
-  const completedLessonsCount = bundle.progressList.filter((p) => p.completed).length;
-  const quizScoreTotal = bundle.quizAttempts.reduce((acc, a) => acc + Number(a.score || 0), 0);
-  const streakDays = Math.max(1, Number(bundle.profile.streakDays || 1));
-
-  const evalRes = evaluateGamificationMilestones({
-    completedLessonsCount,
-    quizScoreTotal,
-    quizAttemptsCount: bundle.quizAttempts.length,
-    streakDays,
-    storedXp: bundle.profile.xp,
-    likesCount,
-    preferredBorder: bundle.profile.activeBorder,
-  });
-
-  bundle.profile = {
-    ...bundle.profile,
-    xp: evalRes.xp,
-    likesCount,
-    badges: evalRes.badges,
-    trophies: evalRes.trophies,
-    unlockedBorders: evalRes.unlockedBorders,
-    activeBorder: evalRes.activeBorder,
-    streakDays,
-    streakHistory: bundle.profile.streakHistory?.length
-      ? bundle.profile.streakHistory
-      : [bundle.profile.lastActiveDate || getDhakaDateStr(0)],
-    updatedAt: new Date().toISOString(),
-  };
-  return bundle.profile;
-}
-
-function applyDailyStreakBump(bundle: LocalStudentBundle): { alreadyCheckedIn: boolean; xpBonus: number } {
-  const today = getDhakaDateStr(0);
-  const yesterday = getDhakaDateStr(-1);
-  const prevDate = bundle.profile.lastActiveDate || '';
-  const history = new Set(bundle.profile.streakHistory || []);
-
-  if (prevDate === today && history.has(today)) {
-    return { alreadyCheckedIn: true, xpBonus: 0 };
-  }
-
-  let nextStreak = Number(bundle.profile.streakDays || 1);
-  if (prevDate === yesterday) {
-    nextStreak += 1;
-  } else if (prevDate && prevDate !== today) {
-    nextStreak = 1;
-  }
-
-  history.add(today);
-  bundle.profile.lastActiveDate = today;
-  bundle.profile.streakDays = Math.max(1, nextStreak);
-  bundle.profile.streakHistory = Array.from(history).sort().slice(-30);
-  bundle.profile.xp = Number(bundle.profile.xp || 50) + 25;
-  return { alreadyCheckedIn: false, xpBonus: 25 };
 }
 
 // ============================================================================
@@ -242,7 +153,6 @@ export async function localCreateStudentProfile(payload: {
 
   const uid = createClientId('stu');
   const studentNum = Math.floor(1000 + Math.random() * 9000);
-  const today = getDhakaDateStr(0);
   const now = new Date().toISOString();
 
   const bundle: LocalStudentBundle = {
@@ -257,15 +167,6 @@ export async function localCreateStudentProfile(payload: {
       role: 'student',
       accountStatus: 'active',
       dailyGoalMinutes: 45,
-      streakDays: 1,
-      lastActiveDate: today,
-      streakHistory: [today],
-      xp: 50,
-      likesCount: 0,
-      badges: ['early_scholar'],
-      trophies: [],
-      unlockedBorders: ['navy_classic'],
-      activeBorder: 'navy_classic',
       createdAt: now,
       updatedAt: now,
     },
@@ -275,7 +176,6 @@ export async function localCreateStudentProfile(payload: {
     quizAttempts: [],
   };
 
-  recomputeStudentGamification(bundle);
   map[uid] = bundle;
   saveStudentsMap(map);
   localStorage.setItem(ACTIVE_STUDENT_UID_KEY, uid);
@@ -308,8 +208,7 @@ export async function localUnlockStudentProfile(password: string) {
     throw new Error('This student account has been suspended by an administrator.');
   }
 
-  applyDailyStreakBump(match);
-  recomputeStudentGamification(match);
+  match.profile.updatedAt = new Date().toISOString();
   map[match.profile.uid] = match;
   saveStudentsMap(map);
   localStorage.setItem(ACTIVE_STUDENT_UID_KEY, match.profile.uid);
@@ -329,9 +228,6 @@ export function localGetCurrentStudent() {
   const map = loadStudentsMap();
   const bundle = map[activeUid];
   if (!bundle) return null;
-  recomputeStudentGamification(bundle);
-  map[activeUid] = bundle;
-  saveStudentsMap(map);
   return {
     profile: bundle.profile,
     progressList: bundle.progressList,
@@ -353,7 +249,7 @@ export function localUpdateStudentProfile(
   patch: Partial<
     Pick<
       UserProfile,
-      'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes' | 'activeBorder'
+      'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes'
     >
   >
 ): UserProfile | null {
@@ -370,9 +266,8 @@ export function localUpdateStudentProfile(
     ...(patch.preferredLanguage !== undefined ? { preferredLanguage: patch.preferredLanguage } : {}),
     ...(patch.preferredTheme !== undefined ? { preferredTheme: patch.preferredTheme } : {}),
     ...(patch.dailyGoalMinutes !== undefined ? { dailyGoalMinutes: patch.dailyGoalMinutes } : {}),
-    ...(patch.activeBorder !== undefined ? { activeBorder: patch.activeBorder } : {}),
+    updatedAt: new Date().toISOString(),
   };
-  recomputeStudentGamification(bundle);
   map[activeUid] = bundle;
   saveStudentsMap(map);
   return bundle.profile;
@@ -395,12 +290,7 @@ export function localRecordProgress(payload: {
   const existingIdx = bundle.progressList.findIndex((p) => p.lessonId === payload.lessonId);
   const existing = existingIdx >= 0 ? bundle.progressList[existingIdx] : undefined;
   const wasCompleted = Boolean(existing?.completed);
-  const nextCompleted = Boolean(payload.completed);
-
-  if (nextCompleted && !wasCompleted) {
-    bundle.profile.xp = Number(bundle.profile.xp || 50) + 60;
-  }
-  applyDailyStreakBump(bundle);
+  const nextCompleted = typeof payload.completed === 'boolean' ? payload.completed : wasCompleted;
 
   const progressId = `${activeUid}_${payload.lessonId}`;
   const entry: StudentProgress = {
@@ -421,7 +311,7 @@ export function localRecordProgress(payload: {
     bundle.progressList.unshift(entry);
   }
 
-  recomputeStudentGamification(bundle);
+  bundle.profile.updatedAt = now;
   map[activeUid] = bundle;
   saveStudentsMap(map);
   return { profile: bundle.profile, progressList: bundle.progressList };
@@ -509,9 +399,6 @@ export function localRecordQuizAttempt(quizId: string, lessonId: string, score: 
   if (!bundle) return null;
 
   const numericScore = Number(score || 0);
-  bundle.profile.xp = Number(bundle.profile.xp || 50) + 20 + numericScore * 15;
-  applyDailyStreakBump(bundle);
-
   bundle.quizAttempts.unshift({
     attemptId: createClientId('qa'),
     studentId: activeUid,
@@ -521,137 +408,10 @@ export function localRecordQuizAttempt(quizId: string, lessonId: string, score: 
     totalQuestions: Number(totalQuestions || 1),
     completedAt: new Date().toISOString(),
   });
-  recomputeStudentGamification(bundle);
+  bundle.profile.updatedAt = new Date().toISOString();
   map[activeUid] = bundle;
   saveStudentsMap(map);
   return { profile: bundle.profile, quizAttempts: bundle.quizAttempts };
-}
-
-export function localDailyCheckIn() {
-  const activeUid = localStorage.getItem(ACTIVE_STUDENT_UID_KEY);
-  if (!activeUid) return null;
-  const map = loadStudentsMap();
-  const bundle = map[activeUid];
-  if (!bundle) return null;
-
-  const prevBadges = new Set(bundle.profile.badges || []);
-  const prevTrophies = new Set(bundle.profile.trophies || []);
-
-  const bump = applyDailyStreakBump(bundle);
-  recomputeStudentGamification(bundle);
-  map[activeUid] = bundle;
-  saveStudentsMap(map);
-
-  const newlyUnlocked = {
-    badges: (bundle.profile.badges || []).filter((id) => !prevBadges.has(id)),
-    trophies: (bundle.profile.trophies || []).filter((id) => !prevTrophies.has(id)),
-  };
-
-  return {
-    profile: bundle.profile,
-    checkedInToday: true,
-    alreadyCheckedIn: bump.alreadyCheckedIn,
-    newlyUnlocked,
-  };
-}
-
-export function localGetTrophyRoom() {
-  const activeUid = localStorage.getItem(ACTIVE_STUDENT_UID_KEY);
-  if (!activeUid) return null;
-  const map = loadStudentsMap();
-  const bundle = map[activeUid];
-  if (!bundle) return null;
-
-  const profile = recomputeStudentGamification(bundle);
-  const completedLessonsCount = bundle.progressList.filter((p) => p.completed).length;
-  const quizScoreTotal = bundle.quizAttempts.reduce((acc, a) => acc + Number(a.score || 0), 0);
-  const evalRes = evaluateGamificationMilestones({
-    completedLessonsCount,
-    quizScoreTotal,
-    quizAttemptsCount: bundle.quizAttempts.length,
-    streakDays: profile.streakDays || 1,
-    storedXp: profile.xp,
-    likesCount: profile.likesCount || 0,
-    preferredBorder: profile.activeBorder,
-  });
-  const todayStr = getDhakaDateStr(0);
-
-  return {
-    metrics: {
-      xp: evalRes.xp,
-      streakDays: profile.streakDays || 1,
-      lastActiveDate: profile.lastActiveDate || todayStr,
-      streakHistory: profile.streakHistory || [todayStr],
-      checkedInToday: profile.lastActiveDate === todayStr,
-      completedLessonsCount,
-      quizScoreTotal,
-      quizAttemptsCount: bundle.quizAttempts.length,
-      likesCount: profile.likesCount || 0,
-    },
-    badges: evalRes.badges,
-    trophies: evalRes.trophies,
-    unlockedBorders: evalRes.unlockedBorders,
-    activeBorder: evalRes.activeBorder,
-    badgeProgress: evalRes.badgeProgress,
-    trophyProgress: evalRes.trophyProgress,
-  };
-}
-
-export function localGetLeaderboard(): StudentPublicProfile[] {
-  const map = loadStudentsMap();
-  const likesMap = loadLikesMap();
-  const actor = getActorLikeKey();
-
-  const rows: StudentPublicProfile[] = Object.values(map)
-    .filter((b) => b.profile.accountStatus !== 'suspended')
-    .map((bundle) => {
-      const p = recomputeStudentGamification(bundle);
-      const likers = likesMap[p.uid] || [];
-      return {
-        uid: p.uid,
-        studentId: p.studentId,
-        fullName: p.fullName,
-        classId: p.classId,
-        streakDays: p.streakDays || 1,
-        xp: p.xp || 50,
-        completedLessonsCount: bundle.progressList.filter((pr) => pr.completed).length,
-        quizScoreTotal: bundle.quizAttempts.reduce((acc, q) => acc + Number(q.score || 0), 0),
-        likesCount: Math.max(Number(p.likesCount || 0), likers.length),
-        likedByMe: likers.includes(actor),
-        badges: p.badges || ['early_scholar'],
-        trophies: p.trophies || [],
-        activeBorder: p.activeBorder || 'navy_classic',
-        unlockedBorders: p.unlockedBorders || ['navy_classic'],
-      };
-    });
-
-  return rows.sort((a, b) => b.xp - a.xp || b.streakDays - a.streakDays);
-}
-
-export function localToggleScholarLike(targetUid: string) {
-  const map = loadStudentsMap();
-  const likesMap = loadLikesMap();
-  const actor = getActorLikeKey();
-  const list = new Set(likesMap[targetUid] || []);
-  let likedByMe = false;
-
-  if (list.has(actor)) {
-    list.delete(actor);
-    likedByMe = false;
-  } else {
-    list.add(actor);
-    likedByMe = true;
-  }
-  likesMap[targetUid] = Array.from(list);
-  saveLikesMap(likesMap);
-
-  if (map[targetUid]) {
-    map[targetUid]!.profile.likesCount = list.size;
-    recomputeStudentGamification(map[targetUid]!);
-    saveStudentsMap(map);
-  }
-
-  return { likesCount: list.size, likedByMe };
 }
 
 // ============================================================================
@@ -827,19 +587,13 @@ export function localRemoveAdmin(uid: string): void {
 
 export function localAdminListStudents() {
   const map = loadStudentsMap();
-  const likesMap = loadLikesMap();
   const students = Object.values(map)
-    .map((b) => {
-      const p = recomputeStudentGamification(b);
-      const likesCount = Math.max(Number(p.likesCount || 0), (likesMap[p.uid] || []).length);
-      return {
-        ...p,
-        likesCount,
-        completedLessonsCount: b.progressList.filter((pr) => pr.completed).length,
-        quizAttemptsCount: b.quizAttempts.length,
-      };
-    })
-    .sort((a, b) => Number(b.xp || 0) - Number(a.xp || 0) || Number(b.streakDays || 0) - Number(a.streakDays || 0));
+    .map((b) => ({
+      ...b.profile,
+      completedLessonsCount: b.progressList.filter((pr) => pr.completed).length,
+      quizAttemptsCount: b.quizAttempts.length,
+    }))
+    .sort((a, b) => Number(b.completedLessonsCount || 0) - Number(a.completedLessonsCount || 0) || a.fullName.localeCompare(b.fullName));
   const overrides = loadContentOverrides();
   return { students, logs: overrides.activityLogs || [] };
 }
@@ -860,11 +614,6 @@ export function localAdminRemoveStudent(uid: string) {
   if (target) {
     delete map[uid];
     saveStudentsMap(map);
-  }
-  const likesMap = loadLikesMap();
-  if (likesMap[uid]) {
-    delete likesMap[uid];
-    saveLikesMap(likesMap);
   }
   try {
     if (localStorage.getItem(ACTIVE_STUDENT_UID_KEY) === uid) {

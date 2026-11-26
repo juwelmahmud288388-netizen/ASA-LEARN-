@@ -10,7 +10,6 @@ import { initializeApp, getApps, cert, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore as getAdminFirestore, FieldValue } from 'firebase-admin/firestore';
 import { buildInitialSeedData, DEFAULT_APP_SETTINGS } from './src/lib/defaultCurriculum.ts';
-import { evaluateGamificationMilestones } from './src/lib/gamification.ts';
 import { buildNctbTutorSystemInstruction } from './src/lib/nctbKnowledgeBase.ts';
 
 dotenv.config();
@@ -337,11 +336,6 @@ interface StoredStudentRecord {
   role: 'student';
   accountStatus: 'active' | 'suspended';
   dailyGoalMinutes: number;
-  streakDays: number;
-  xp?: number;
-  activeBorder?: string;
-  lastActiveDate?: string;
-  streakHistory?: string[];
   passcodeKey: string;
   passwordHash: string;
   createdAt: string;
@@ -350,39 +344,6 @@ interface StoredStudentRecord {
   bookmarks: Array<Record<string, unknown>>;
   notes: Array<Record<string, unknown>>;
   quizAttempts: Array<Record<string, unknown>>;
-}
-
-function getDhakaDateStr(offsetDays = 0): string {
-  const now = new Date(Date.now() + 6 * 60 * 60 * 1000 + offsetDays * 86_400_000);
-  return now.toISOString().slice(0, 10);
-}
-
-function applyDailyStreak(rec: StoredStudentRecord): { advanced: boolean; alreadyCheckedIn: boolean; mutated: boolean } {
-  const today = getDhakaDateStr(0);
-  const yesterday = getDhakaDateStr(-1);
-  const history = Array.isArray(rec.streakHistory) ? [...rec.streakHistory] : [];
-  if (rec.lastActiveDate === today) {
-    let mutated = false;
-    if (!history.includes(today)) {
-      rec.streakHistory = [...history, today].slice(-30);
-      mutated = true;
-    }
-    return { advanced: false, alreadyCheckedIn: true, mutated };
-  }
-  if (rec.lastActiveDate === yesterday) {
-    rec.streakDays = Math.max(1, Number(rec.streakDays || 1)) + 1;
-    rec.xp = Number(rec.xp || 50) + 25;
-  } else if (!rec.lastActiveDate) {
-    rec.streakDays = Math.max(1, Number(rec.streakDays || 1));
-    if (rec.xp === undefined) rec.xp = 50;
-  } else {
-    rec.streakDays = 1;
-    rec.xp = Number(rec.xp || 50) + 25;
-  }
-  rec.lastActiveDate = today;
-  if (!history.includes(today)) history.push(today);
-  rec.streakHistory = history.slice(-30);
-  return { advanced: true, alreadyCheckedIn: false, mutated: true };
 }
 
 function hashPasscodeKey(passcode: string): string {
@@ -405,36 +366,7 @@ function saveStudentStore(store: Record<string, StoredStudentRecord>): void {
   fs.writeFileSync(STUDENT_PROFILES_FILE, JSON.stringify(store, null, 2), { mode: 0o600 });
 }
 
-function computeGamification(
-  completedCount: number,
-  quizScoreTotal: number,
-  streakDays: number,
-  storedXp?: number,
-  likesCount = 0,
-  preferredBorder?: string
-) {
-  return evaluateGamificationMilestones({
-    completedLessonsCount: completedCount,
-    quizScoreTotal,
-    streakDays,
-    storedXp,
-    likesCount,
-    preferredBorder,
-  });
-}
-
-function sanitizeStudentProfile(rec: StoredStudentRecord, likesCount = 0) {
-  const completedCount = (rec.progressList || []).filter((p) => Boolean(p.completed)).length;
-  const quizScoreTotal = (rec.quizAttempts || []).reduce((acc, a) => acc + Number(a.score || 0), 0);
-  const g = computeGamification(
-    completedCount,
-    quizScoreTotal,
-    rec.streakDays || 1,
-    rec.xp,
-    likesCount,
-    rec.activeBorder
-  );
-
+function sanitizeStudentProfile(rec: StoredStudentRecord) {
   return {
     uid: rec.uid,
     studentId: rec.studentId,
@@ -445,17 +377,6 @@ function sanitizeStudentProfile(rec: StoredStudentRecord, likesCount = 0) {
     role: rec.role,
     accountStatus: rec.accountStatus,
     dailyGoalMinutes: rec.dailyGoalMinutes,
-    streakDays: rec.streakDays || 1,
-    lastActiveDate: rec.lastActiveDate || getDhakaDateStr(0),
-    streakHistory: Array.isArray(rec.streakHistory) && rec.streakHistory.length > 0
-      ? rec.streakHistory.slice(-30)
-      : [rec.lastActiveDate || getDhakaDateStr(0)],
-    xp: g.xp,
-    likesCount,
-    badges: g.badges,
-    trophies: g.trophies,
-    unlockedBorders: g.unlockedBorders,
-    activeBorder: g.activeBorder,
     createdAt: rec.createdAt,
     updatedAt: rec.updatedAt,
   };
@@ -1077,7 +998,6 @@ async function startServer() {
         role: 'student',
         accountStatus: 'active',
         dailyGoalMinutes: 45,
-        streakDays: 1,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       });
@@ -1746,7 +1666,6 @@ async function startServer() {
         role: 'student',
         accountStatus: 'active',
         dailyGoalMinutes: 45,
-        streakDays: 0,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       });
@@ -2248,7 +2167,6 @@ async function startServer() {
       const studentId = `ASA-${crypto.randomInt(1000, 9999)}`;
       const passwordHash = await bcrypt.hash(cleanPass, 10);
       const now = new Date().toISOString();
-      const today = getDhakaDateStr(0);
 
       const record: StoredStudentRecord = {
         uid,
@@ -2260,10 +2178,6 @@ async function startServer() {
         role: 'student',
         accountStatus: 'active',
         dailyGoalMinutes: 45,
-        streakDays: 1,
-        xp: 50,
-        lastActiveDate: today,
-        streakHistory: [today],
         passcodeKey,
         passwordHash,
         createdAt: now,
@@ -2343,30 +2257,7 @@ async function startServer() {
         return;
       }
 
-      const streakCheck = applyDailyStreak(match);
-      if (streakCheck.mutated) {
-        match.updatedAt = new Date().toISOString();
-        store[match.uid] = match;
-        saveStudentStore(store);
-      }
-
-      const overrides = loadContentOverrides();
-      const likesCount = (overrides.profileLikes[match.uid] || []).length;
-      const sanitized = sanitizeStudentProfile(match, likesCount);
-
-      if (streakCheck.advanced) {
-        try {
-          await adminDb.collection('users').doc(match.uid).set(
-            {
-              ...sanitized,
-              updatedAt: FieldValue.serverTimestamp(),
-            },
-            { merge: true }
-          );
-        } catch {
-          // Non-blocking Firestore sync
-        }
-      }
+      const sanitized = sanitizeStudentProfile(match);
 
       const token = signSessionToken({ uid: match.uid, role: 'student', exp: Date.now() + 30 * 24 * 60 * 60 * 1000 });
       res.cookie(STUDENT_COOKIE_NAME, token, {
@@ -2401,10 +2292,8 @@ async function startServer() {
       res.json({ profile: null });
       return;
     }
-    const overrides = loadContentOverrides();
-    const likesCount = (overrides.profileLikes[rec.uid] || []).length;
     res.json({
-      profile: sanitizeStudentProfile(rec, likesCount),
+      profile: sanitizeStudentProfile(rec),
       progressList: rec.progressList || [],
       bookmarks: rec.bookmarks || [],
       notes: rec.notes || [],
@@ -2424,7 +2313,7 @@ async function startServer() {
       res.status(404).json({ error: 'Profile not found.' });
       return;
     }
-    const { fullName, classId, preferredLanguage, preferredTheme, dailyGoalMinutes, activeBorder } = req.body || {};
+    const { fullName, classId, preferredLanguage, preferredTheme, dailyGoalMinutes } = req.body || {};
     if (typeof fullName === 'string' && fullName.trim().length >= 2) rec.fullName = fullName.trim().slice(0, 120);
     if (typeof classId === 'string' && classId.trim()) rec.classId = classId.trim();
     if (preferredLanguage === 'bn' || preferredLanguage === 'en') rec.preferredLanguage = preferredLanguage;
@@ -2432,160 +2321,15 @@ async function startServer() {
     if (typeof dailyGoalMinutes === 'number' && dailyGoalMinutes >= 5 && dailyGoalMinutes <= 600) {
       rec.dailyGoalMinutes = dailyGoalMinutes;
     }
-    if (typeof activeBorder === 'string' && activeBorder.trim()) {
-      const overrides = loadContentOverrides();
-      const likesCount = (overrides.profileLikes[rec.uid] || []).length;
-      const sanitized = sanitizeStudentProfile(rec, likesCount);
-      if (sanitized.unlockedBorders.includes(activeBorder.trim())) {
-        rec.activeBorder = activeBorder.trim();
-      }
-    }
     rec.updatedAt = new Date().toISOString();
     store[rec.uid] = rec;
     saveStudentStore(store);
-    const overrides = loadContentOverrides();
-    const likesCount = (overrides.profileLikes[rec.uid] || []).length;
-    res.json({ profile: sanitizeStudentProfile(rec, likesCount) });
+    res.json({ profile: sanitizeStudentProfile(rec) });
   });
 
   app.post('/api/student/profile/logout', (_req: Request, res: Response) => {
     res.clearCookie(STUDENT_COOKIE_NAME);
     res.json({ ok: true });
-  });
-
-  // Safe Public Leaderboard & Like/Applaud (Strictly Real Students, ZERO Fake/Dummy Profiles or PII)
-  app.get('/api/leaderboard', async (req: Request, res: Response) => {
-    const stuUser = resolveStudentCookie(req);
-    const viewerId = stuUser?.uid || `guest_${hashPhoneKey(req.ip || 'anon').slice(0, 16)}`;
-    const store = loadStudentStore();
-    const overrides = loadContentOverrides();
-    const profileLikes = overrides.profileLikes || {};
-
-    const realProfileMap = new Map<string, ReturnType<typeof sanitizeStudentProfile> & {
-      completedLessonsCount: number;
-      quizScoreTotal: number;
-      likedByMe: boolean;
-    }>();
-
-    Object.values(store)
-      .filter((s) => s.accountStatus !== 'suspended' && !s.uid.startsWith('scholar_'))
-      .forEach((rec) => {
-        const likers = profileLikes[rec.uid] || [];
-        const sanitized = sanitizeStudentProfile(rec, likers.length);
-        const completedLessonsCount = (rec.progressList || []).filter((p) => Boolean(p.completed)).length;
-        const quizScoreTotal = (rec.quizAttempts || []).reduce((acc, a) => acc + Number(a.score || 0), 0);
-        realProfileMap.set(sanitized.uid, {
-          ...sanitized,
-          completedLessonsCount,
-          quizScoreTotal,
-          likedByMe: likers.includes(viewerId),
-        });
-      });
-
-    // Best-effort merge of real Firestore-registered students not in local file store
-    try {
-      const snap = await adminDb.collection('users').where('role', '==', 'student').limit(150).get();
-      snap.forEach((docSnap) => {
-        const data = docSnap.data() as Record<string, unknown>;
-        const uid = String(data.uid || docSnap.id);
-        if (!uid || uid.startsWith('scholar_') || data.accountStatus === 'suspended' || realProfileMap.has(uid)) {
-          return;
-        }
-        const likers = profileLikes[uid] || [];
-        const streakDays = Number(data.streakDays ?? 1);
-        const xp = Number(data.xp ?? 50);
-        const likesCount = Math.max(Number(data.likesCount ?? 0), likers.length);
-        const g = computeGamification(0, 0, streakDays, xp, likesCount, String(data.activeBorder || 'navy_classic'));
-        realProfileMap.set(uid, {
-          uid,
-          studentId: String(data.studentId || uid),
-          fullName: String(data.fullName || 'Student'),
-          classId: String(data.classId || 'class-9'),
-          preferredLanguage: data.preferredLanguage === 'en' ? 'en' : 'bn',
-          preferredTheme: data.preferredTheme === 'dark' ? 'dark' : 'light',
-          role: 'student',
-          accountStatus: 'active',
-          dailyGoalMinutes: Number(data.dailyGoalMinutes ?? 45),
-          streakDays,
-          lastActiveDate: String(data.lastActiveDate || getDhakaDateStr(0)),
-          streakHistory: Array.isArray(data.streakHistory) ? (data.streakHistory as string[]) : [],
-          xp: g.xp,
-          likesCount,
-          likedByMe: likers.includes(viewerId),
-          badges: Array.isArray(data.badges) ? (data.badges as string[]) : g.badges,
-          trophies: Array.isArray(data.trophies) ? (data.trophies as string[]) : g.trophies,
-          unlockedBorders: Array.isArray(data.unlockedBorders) ? (data.unlockedBorders as string[]) : g.unlockedBorders,
-          activeBorder: String(data.activeBorder || g.activeBorder),
-          completedLessonsCount: 0,
-          quizScoreTotal: 0,
-          createdAt: String(data.createdAt || ''),
-          updatedAt: String(data.updatedAt || ''),
-        });
-      });
-    } catch {
-      // Best-effort Firestore merge when Admin SDK credentials are active
-    }
-
-    const leaderboard = Array.from(realProfileMap.values())
-      .map((item) => ({
-        uid: item.uid,
-        studentId: item.studentId,
-        fullName: item.fullName,
-        classId: item.classId,
-        streakDays: item.streakDays,
-        xp: item.xp,
-        completedLessonsCount: item.completedLessonsCount,
-        quizScoreTotal: item.quizScoreTotal,
-        likesCount: item.likesCount,
-        likedByMe: item.likedByMe,
-        badges: item.badges,
-        trophies: item.trophies,
-        activeBorder: item.activeBorder,
-        unlockedBorders: item.unlockedBorders,
-      }))
-      .sort((a, b) => b.xp - a.xp || b.streakDays - a.streakDays);
-
-    res.json({ leaderboard });
-  });
-
-  app.post('/api/students/:uid/like', async (req: Request, res: Response) => {
-    const targetUid = String(req.params.uid || '').trim();
-    if (!targetUid) {
-      res.status(400).json({ error: 'Target profile ID required.' });
-      return;
-    }
-    const stuUser = resolveStudentCookie(req);
-    const viewerId = stuUser?.uid || `guest_${hashPhoneKey(req.ip || 'anon').slice(0, 16)}`;
-
-    const store = loadStudentStore();
-    let existsInFirestore = false;
-    if (!store[targetUid]) {
-      try {
-        const snap = await adminDb.collection('users').doc(targetUid).get();
-        existsInFirestore = snap.exists && snap.data()?.role === 'student';
-      } catch {
-        existsInFirestore = false;
-      }
-    }
-    if (!store[targetUid] && !existsInFirestore) {
-      res.status(404).json({ error: 'Student profile not found.' });
-      return;
-    }
-
-    const overrides = loadContentOverrides();
-    if (!overrides.profileLikes) overrides.profileLikes = {};
-    const list = overrides.profileLikes[targetUid] || [];
-    const alreadyLiked = list.includes(viewerId);
-    const nextList = alreadyLiked ? list.filter((id) => id !== viewerId) : [...list, viewerId];
-    overrides.profileLikes[targetUid] = nextList;
-    saveContentOverrides(overrides);
-
-    res.json({
-      ok: true,
-      uid: targetUid,
-      likesCount: nextList.length,
-      likedByMe: !alreadyLiked,
-    });
   });
 
   // On-demand AI Practice Generator (MCQs + Creative Questions) for any Lesson
@@ -2614,105 +2358,6 @@ async function startServer() {
     }
   });
 
-  // Student Trophy Room & Daily Streak Check-in Endpoints
-  app.get('/api/student/trophies', (req: Request, res: Response) => {
-    const stuUser = resolveStudentCookie(req);
-    if (!stuUser) {
-      res.status(401).json({ error: 'Unlock student profile first.' });
-      return;
-    }
-    const store = loadStudentStore();
-    const rec = store[stuUser.uid];
-    if (!rec) {
-      res.status(404).json({ error: 'Profile not found.' });
-      return;
-    }
-    const overrides = loadContentOverrides();
-    const likesCount = (overrides.profileLikes[rec.uid] || []).length;
-    const completedLessonsCount = (rec.progressList || []).filter((p) => Boolean(p.completed)).length;
-    const quizScoreTotal = (rec.quizAttempts || []).reduce((acc, a) => acc + Number(a.score || 0), 0);
-    const today = getDhakaDateStr(0);
-
-    const evaluated = computeGamification(
-      completedLessonsCount,
-      quizScoreTotal,
-      rec.streakDays || 1,
-      rec.xp,
-      likesCount,
-      rec.activeBorder
-    );
-    const sanitized = sanitizeStudentProfile(rec, likesCount);
-
-    res.json({
-      profile: sanitized,
-      metrics: {
-        xp: evaluated.xp,
-        streakDays: sanitized.streakDays,
-        lastActiveDate: sanitized.lastActiveDate,
-        streakHistory: sanitized.streakHistory,
-        checkedInToday: rec.lastActiveDate === today,
-        completedLessonsCount,
-        quizScoreTotal,
-        quizAttemptsCount: (rec.quizAttempts || []).length,
-        likesCount,
-      },
-      badges: evaluated.badges,
-      trophies: evaluated.trophies,
-      unlockedBorders: evaluated.unlockedBorders,
-      activeBorder: evaluated.activeBorder,
-      badgeProgress: evaluated.badgeProgress,
-      trophyProgress: evaluated.trophyProgress,
-    });
-  });
-
-  app.post('/api/student/learning/daily-checkin', async (req: Request, res: Response) => {
-    const stuUser = resolveStudentCookie(req);
-    if (!stuUser) {
-      res.status(401).json({ error: 'Unlock student profile first.' });
-      return;
-    }
-    const store = loadStudentStore();
-    const rec = store[stuUser.uid];
-    if (!rec) {
-      res.status(404).json({ error: 'Profile not found.' });
-      return;
-    }
-    const overrides = loadContentOverrides();
-    const likesCount = (overrides.profileLikes[rec.uid] || []).length;
-    const before = sanitizeStudentProfile(rec, likesCount);
-
-    const check = applyDailyStreak(rec);
-    rec.updatedAt = new Date().toISOString();
-    store[rec.uid] = rec;
-    saveStudentStore(store);
-
-    const after = sanitizeStudentProfile(rec, likesCount);
-    const newlyUnlockedBadges = after.badges.filter((id) => !before.badges.includes(id));
-    const newlyUnlockedTrophies = after.trophies.filter((id) => !before.trophies.includes(id));
-
-    try {
-      await adminDb.collection('users').doc(rec.uid).set(
-        {
-          ...after,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-    } catch {
-      // Non-blocking Firestore sync
-    }
-
-    res.json({
-      profile: after,
-      checkedInToday: true,
-      alreadyCheckedIn: check.alreadyCheckedIn,
-      newlyUnlocked: {
-        badges: newlyUnlockedBadges,
-        trophies: newlyUnlockedTrophies,
-      },
-    });
-  });
-
   // Student Learning Sync Endpoints (Progress, Bookmarks, Notes, Quiz Attempts)
   app.post('/api/student/learning/progress', async (req: Request, res: Response) => {
     const stuUser = resolveStudentCookie(req);
@@ -2738,11 +2383,6 @@ async function startServer() {
     const wasCompleted = Boolean(existing?.completed);
     const nextCompleted = typeof completed === 'boolean' ? completed : wasCompleted;
 
-    if (nextCompleted && !wasCompleted) {
-      rec.xp = Number(rec.xp || 50) + 60;
-    }
-    applyDailyStreak(rec);
-
     const item: Record<string, unknown> = {
       progressId,
       studentId: rec.uid,
@@ -2760,9 +2400,7 @@ async function startServer() {
     else rec.progressList.unshift(item);
     rec.updatedAt = now;
     saveStudentStore(store);
-    const overrides = loadContentOverrides();
-    const likesCount = (overrides.profileLikes[rec.uid] || []).length;
-    const sanitized = sanitizeStudentProfile(rec, likesCount);
+    const sanitized = sanitizeStudentProfile(rec);
 
     try {
       await adminDb.collection('users').doc(rec.uid).set(
@@ -2872,8 +2510,6 @@ async function startServer() {
     }
     const { quizId, lessonId, score, totalQuestions } = req.body || {};
     const numericScore = Number(score || 0);
-    rec.xp = Number(rec.xp || 50) + 20 + numericScore * 15;
-    applyDailyStreak(rec);
     rec.quizAttempts.unshift({
       attemptId: `att_${crypto.randomBytes(6).toString('hex')}`,
       studentId: rec.uid,
@@ -2883,10 +2519,9 @@ async function startServer() {
       totalQuestions: Number(totalQuestions || 1),
       completedAt: new Date().toISOString(),
     });
+    rec.updatedAt = new Date().toISOString();
     saveStudentStore(store);
-    const overrides = loadContentOverrides();
-    const likesCount = (overrides.profileLikes[rec.uid] || []).length;
-    const sanitized = sanitizeStudentProfile(rec, likesCount);
+    const sanitized = sanitizeStudentProfile(rec);
     try {
       await adminDb.collection('users').doc(rec.uid).set(
         {
@@ -3211,13 +2846,11 @@ async function startServer() {
   app.get('/api/admin/students-list', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
     const store = loadStudentStore();
     const overrides = loadContentOverrides();
-    const profileLikes = overrides.profileLikes || {};
     const mergedMap = new Map<string, Record<string, unknown>>();
 
     Object.values(store).forEach((s) => {
-      const likesCount = (profileLikes[s.uid] || []).length;
       mergedMap.set(s.uid, {
-        ...sanitizeStudentProfile(s, likesCount),
+        ...sanitizeStudentProfile(s),
         completedLessonsCount: (s.progressList || []).filter((p) => p.completed).length,
         quizAttemptsCount: (s.quizAttempts || []).length,
       });
@@ -3229,7 +2862,6 @@ async function startServer() {
         const d = docSnap.data() as Record<string, unknown>;
         const uid = String(d.uid || docSnap.id);
         if (!uid || mergedMap.has(uid)) return;
-        const likesCount = Math.max(Number(d.likesCount ?? 0), (profileLikes[uid] || []).length);
         mergedMap.set(uid, {
           uid,
           studentId: String(d.studentId || uid),
@@ -3238,9 +2870,7 @@ async function startServer() {
           preferredLanguage: d.preferredLanguage === 'en' ? 'en' : 'bn',
           role: 'student',
           accountStatus: d.accountStatus === 'suspended' ? 'suspended' : 'active',
-          streakDays: Number(d.streakDays ?? 1),
-          xp: Number(d.xp ?? 50),
-          likesCount,
+          dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
           completedLessonsCount: 0,
           quizAttemptsCount: 0,
         });
@@ -3250,7 +2880,7 @@ async function startServer() {
     }
 
     const students = Array.from(mergedMap.values()).sort(
-      (a, b) => Number(b.xp || 0) - Number(a.xp || 0) || Number(b.streakDays || 0) - Number(a.streakDays || 0)
+      (a, b) => Number(b.completedLessonsCount || 0) - Number(a.completedLessonsCount || 0) || String(a.fullName || '').localeCompare(String(b.fullName || ''))
     );
     res.json({ students, logs: overrides.activityLogs || [] });
   });
@@ -3273,7 +2903,6 @@ async function startServer() {
       const uid = `stu_${crypto.randomBytes(8).toString('hex')}`;
       const studentId = `ASA-${crypto.randomInt(1000, 9999)}`;
       const now = new Date().toISOString();
-      const today = getDhakaDateStr(0);
       const rec: StoredStudentRecord = {
         uid,
         studentId,
@@ -3284,10 +2913,6 @@ async function startServer() {
         role: 'student',
         accountStatus: 'active',
         dailyGoalMinutes: 45,
-        streakDays: 1,
-        lastActiveDate: today,
-        streakHistory: [today],
-        xp: 50,
         passcodeKey,
         passwordHash: await bcrypt.hash(cleanPass, 10),
         createdAt: now,

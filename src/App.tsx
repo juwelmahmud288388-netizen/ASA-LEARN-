@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { AiTutorWidget } from './components/AiTutorWidget';
 import { Footer } from './components/Footer';
 import { LanguageSelectorModal } from './components/LanguageSelectorModal';
@@ -13,7 +14,6 @@ import { AdminDashboard } from './pages/AdminDashboard';
 import { ForgotPasswordPage, LoginPage, RegisterPage } from './pages/AuthPages';
 import { ClassDirectoryPage } from './pages/ClassDirectoryPage';
 import { LandingPage } from './pages/LandingPage';
-import { LeaderboardPage } from './pages/LeaderboardPage';
 import { LessonPlayerPage } from './pages/LessonPlayerPage';
 import { AboutPage, FeaturesPage, PolicyPage } from './pages/StaticPages';
 import { StudentDashboard } from './pages/StudentDashboard';
@@ -62,7 +62,6 @@ const RouterView: React.FC = () => {
   if (cleanRoute === '/classes' || cleanRoute.startsWith('/classes/')) return <ClassDirectoryPage />;
   if (cleanRoute.startsWith('/lesson/')) return <LessonPlayerPage />;
   if (cleanRoute === '/dashboard') return <StudentDashboard />;
-  if (cleanRoute === '/leaderboard') return <LeaderboardPage />;
   if (cleanRoute === '/admin') return <AdminDashboard />;
   if (cleanRoute === '/login') return <LoginPage />;
   if (cleanRoute === '/register') return <RegisterPage />;
@@ -97,7 +96,7 @@ const AppShell: React.FC = () => {
       />
       <div className="min-h-screen overflow-x-clip">
         <Navbar />
-        <main className="min-h-[75dvh] pb-28 md:pb-0">
+        <main className="min-h-[75dvh]">
           <div key={route.split('?')[0] || '/'} className="page-enter">
             <AppErrorBoundary>
               <RouterView />
@@ -118,8 +117,10 @@ const AppShell: React.FC = () => {
 
 export default function App() {
   return (
-    <AppProvider>
-      <AppShell />
-    </AppProvider>
+    <MotionConfig reducedMotion="user">
+      <AppProvider>
+        <AppShell />
+      </AppProvider>
+    </MotionConfig>
   );
 }

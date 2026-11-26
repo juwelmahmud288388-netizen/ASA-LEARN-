@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  Flame,
   Globe,
   GraduationCap,
   Sparkles,
@@ -154,7 +153,7 @@ export const ProfileOnboardingModal: React.FC = () => {
             <span className="font-mono-nums text-[11px] font-bold text-[#263B91] dark:text-[#BFE8FF]">
               {isSeniorClass ? `${language === 'bn' ? 'ধাপ' : 'Step'} ${step}/2` : language === 'bn' ? 'ধাপ ১/১' : 'Step 1/1'}
             </span>
-            {userProfile && (
+            {(userProfile || onboardingPrefs) && (
               <button
                 type="button"
                 onClick={() => closeOnboardingModal(true)}
@@ -323,11 +322,6 @@ export const ProfileOnboardingModal: React.FC = () => {
                     {language === 'bn' ? 'আগের প্রোফাইল আছে? ফিরিয়ে আনুন' : 'Already have a profile? Restore'}
                   </span>
                 </button>
-
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400">
-                  <Flame className="h-3.5 w-3.5 text-orange-500" />
-                  <span>+50 XP</span>
-                </span>
               </div>
             )}
           </form>

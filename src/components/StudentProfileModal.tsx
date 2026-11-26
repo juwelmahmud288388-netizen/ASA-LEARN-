@@ -3,10 +3,8 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
-  Flame,
   KeyRound,
   Sparkles,
-  Trophy,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -23,6 +21,7 @@ export const StudentProfileModal: React.FC = () => {
     closeStudentModal,
     language,
     classes,
+    activeClassId,
     preferredGroup,
     setPreferredGroup,
     createStudentProfile,
@@ -37,7 +36,7 @@ export const StudentProfileModal: React.FC = () => {
   const [showUnlockPass, setShowUnlockPass] = useState(false);
 
   const [fullName, setFullName] = useState('');
-  const [classId, setClassId] = useState(classes[3]?.classId || classes[0]?.classId || 'class-9');
+  const [classId, setClassId] = useState(activeClassId || classes[3]?.classId || classes[0]?.classId || 'class-9');
   const [groupId, setGroupId] = useState<AcademicGroup>(preferredGroup || 'science');
   const [prefLang, setPrefLang] = useState<Language>(language);
   const [newPass, setNewPass] = useState('');
@@ -52,10 +51,11 @@ export const StudentProfileModal: React.FC = () => {
     if (studentModalOpen) {
       setTab(studentModalTab);
       setPrefLang(language);
+      if (activeClassId) setClassId(activeClassId);
       setGroupId(preferredGroup || 'science');
       setError(null);
     }
-  }, [studentModalOpen, studentModalTab, language, preferredGroup]);
+  }, [studentModalOpen, studentModalTab, language, preferredGroup, activeClassId]);
 
   if (!studentModalOpen) return null;
 
@@ -148,34 +148,14 @@ export const StudentProfileModal: React.FC = () => {
             id="student-profile-modal-title"
             className="font-display mt-2.5 text-xl font-extrabold text-[#172033] dark:text-white"
           >
-            {language === 'bn' ? 'শিক্ষার্থী প্রোফাইল ও স্ট্রিক' : 'Student Profile & Streak'}
+            {language === 'bn' ? 'শিক্ষার্থী প্রোফাইল' : 'Student Profile'}
           </h2>
           <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
             {language === 'bn'
               ? 'কোনো জিমেইল বা মোবাইল নম্বর ছাড়াই শুধু পাসওয়ার্ডে প্রোফাইল তৈরি করুন'
-              : 'Create or restore your scholar profile in seconds using only a password'}
+              : 'Create or restore your student profile in seconds using only a password'}
           </p>
         </div>
-
-        {/* Starter Milestones Preview */}
-        {tab === 'create' && (
-          <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl border border-[#172554]/10 bg-[#E7F5FF]/70 px-3.5 py-2.5 text-[11px] font-semibold text-[#172554] dark:border-[#BFE8FF]/15 dark:bg-slate-800/80 dark:text-[#BFE8FF]">
-            <span className="inline-flex items-center gap-1">
-              <Flame className="h-3.5 w-3.5 text-orange-500" />
-              <span>{language === 'bn' ? '১ দিনের স্ট্রিক' : 'Day 1 Streak'}</span>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1">
-              <Sparkles className="h-3.5 w-3.5 text-sky-500" />
-              <span>50 XP</span>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1">
-              <Trophy className="h-3.5 w-3.5 text-amber-500" />
-              <span>{language === 'bn' ? 'নবীন ব্যাজ' : 'Starter Badge'}</span>
-            </span>
-          </div>
-        )}
 
         {/* Mode Switch */}
         <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-2xl bg-[#E7F5FF]/80 p-1 dark:bg-slate-800/80">
@@ -351,8 +331,8 @@ export const StudentProfileModal: React.FC = () => {
               </div>
               <p className="mt-1.5 text-[11px] text-[#64748B] dark:text-slate-400">
                 {language === 'bn'
-                  ? 'আগের পাসওয়ার্ড দিলে আপনার স্ট্রিক, ট্রফি, ব্যাজ ও নোট ফিরে আসবে।'
-                  : 'Enter your personal passcode to restore your streak, trophies, badges, and notes.'}
+                  ? 'আগের পাসওয়ার্ড দিলে আপনার সংরক্ষিত পাঠ, বুকমার্ক ও নোট ফিরে আসবে।'
+                  : 'Enter your personal passcode to restore your completed lessons, bookmarks, and notes.'}
               </p>
             </div>
 

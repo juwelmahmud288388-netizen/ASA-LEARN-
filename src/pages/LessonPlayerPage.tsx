@@ -21,6 +21,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { ScrollReveal } from '../components/ScrollReveal';
 import { t } from '../i18n/translations';
 import { localGenerateLessonPractice } from '../lib/localBackend';
 import {
@@ -41,10 +42,13 @@ export const LessonPlayerPage: React.FC = () => {
     language,
     firebaseUser,
     userProfile,
+    activeClassId,
+    activeClass: studentScopedClass,
     categories,
     classes,
     subjects,
     chapters,
+    topics,
     lessons,
     resources,
     quizzes,
@@ -59,6 +63,7 @@ export const LessonPlayerPage: React.FC = () => {
     recordQuizAttempt,
     openAiWithLesson,
     openStudentModal,
+    switchStudentClass,
   } = useApp();
 
   const lessonId = route.replace(/^\/lesson\//, '').split('/')[0];
@@ -153,7 +158,7 @@ export const LessonPlayerPage: React.FC = () => {
           <p className="text-sm text-[#64748B] dark:text-slate-300">{t(language, 'noResults')}</p>
           <button
             type="button"
-            onClick={() => navigate('/classes')}
+            onClick={() => navigate(activeClassId ? `/classes/${activeClassId}` : '/classes')}
             className="mt-4 rounded-xl bg-[#172554] px-5 py-2.5 text-xs font-semibold text-white"
           >
             {t(language, 'navClasses')}
@@ -164,16 +169,79 @@ export const LessonPlayerPage: React.FC = () => {
   }
 
   const cls = classes.find((c) => c.classId === lesson.classId);
+
+  if (activeClassId && lesson.classId !== activeClassId) {
+    const lessonClsLabel = cls ? (language === 'bn' ? cls.titleBn : cls.title) : lesson.classId;
+    const myClsLabel = studentScopedClass
+      ? language === 'bn'
+        ? studentScopedClass.titleBn
+        : studentScopedClass.title
+      : activeClassId;
+    return (
+      <div className="mx-auto max-w-[820px] px-4 py-14 text-center">
+        <div className="glass-surface rounded-3xl p-8 sm:p-10">
+          <p className="text-xs font-bold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
+            {language === 'bn' ? 'শ্রেণি-ভিত্তিক নির্ধারিত পাঠ্যক্রম' : 'Class-Scoped Profile Active'}
+          </p>
+          <h1 className="font-display mt-2 text-2xl font-bold text-[#172033] dark:text-white">
+            {language === 'bn'
+              ? `এই ক্লাসটি ${lessonClsLabel}-এর জন্য নির্ধারিত`
+              : `This class belongs to ${lessonClsLabel}`}
+          </h1>
+          <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
+            {language === 'bn'
+              ? `আপনার প্রোফাইল বর্তমানে ${myClsLabel}-এ সেট করা আছে। শুধু আপনার নির্বাচিত শ্রেণির ক্লাস দেখতে নিচের বাটনে যান, অথবা শ্রেণি পরিবর্তন করুন।`
+              : `Your account is currently scoped exclusively to ${myClsLabel}. Return to your class hub or switch your active class to watch this lesson.`}
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate(`/classes/${activeClassId}`)}
+              className="rounded-xl bg-[#172554] px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
+            >
+              {language === 'bn' ? `${myClsLabel}-এ ফিরে যান` : `Go to ${myClsLabel}`}
+            </button>
+            <button
+              type="button"
+              onClick={() => void switchStudentClass(lesson.classId)}
+              className="rounded-xl border border-[#172554]/20 bg-white px-5 py-2.5 text-xs font-semibold text-[#172554] transition hover:bg-[#E7F5FF] dark:border-white/20 dark:bg-slate-800 dark:text-white"
+            >
+              {language === 'bn' ? `${lessonClsLabel}-এ পরিবর্তন করুন` : `Switch My Class to ${lessonClsLabel}`}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const subj = subjects.find((s) => s.subjectId === lesson.subjectId);
   const chap = chapters.find((ch) => ch.chapterId === lesson.chapterId);
+  const activeTopic =
+    lesson.topicId && lesson.topicId !== 'general'
+      ? topics.find((tp) => tp.topicId === lesson.topicId)
+      : undefined;
   const catObj = categories.find((c) => c.categoryId === lesson.category);
   const lessonResources = resources.filter((r) => r.lessonId === lesson.lessonId);
 
-  const chapterLessons = lessons.filter((l) => l.chapterId === lesson.chapterId);
-  const currentIndex = chapterLessons.findIndex((l) => l.lessonId === lesson.lessonId);
-  const prevLesson = currentIndex > 0 ? chapterLessons[currentIndex - 1] : null;
-  const nextLesson = currentIndex >= 0 && currentIndex < chapterLessons.length - 1 ? chapterLessons[currentIndex + 1] : null;
-  const relatedLessons = lessons.filter((l) => l.subjectId === lesson.subjectId && l.lessonId !== lesson.lessonId).slice(0, 4);
+  const sectionPlaylist = activeTopic
+    ? lessons.filter((l) => l.topicId === activeTopic.topicId)
+    : lessons.filter((l) => l.chapterId === lesson.chapterId && l.subjectId === lesson.subjectId);
+  const currentIndex = sectionPlaylist.findIndex((l) => l.lessonId === lesson.lessonId);
+  const prevLesson = currentIndex > 0 ? sectionPlaylist[currentIndex - 1] : null;
+  const nextLesson =
+    currentIndex >= 0 && currentIndex < sectionPlaylist.length - 1 ? sectionPlaylist[currentIndex + 1] : null;
+
+  const sameSectionLessons = activeTopic
+    ? lessons.filter((l) => l.lessonId !== lesson.lessonId && l.topicId === activeTopic.topicId)
+    : [];
+  const sameSubjectOtherLessons = lessons.filter(
+    (l) =>
+      l.lessonId !== lesson.lessonId &&
+      l.subjectId === lesson.subjectId &&
+      l.classId === lesson.classId &&
+      !sameSectionLessons.some((s) => s.lessonId === l.lessonId)
+  );
+  const relatedLessons = [...sameSectionLessons, ...sameSubjectOtherLessons].slice(0, 12);
 
   const isCompleted = progressList.some((p) => p.lessonId === lesson.lessonId && p.completed);
   const isBookmarked = bookmarks.some((b) => b.itemId === lesson.lessonId && b.itemType === 'lesson');
@@ -390,13 +458,20 @@ export const LessonPlayerPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
-          onClick={() => navigate(`/classes/${lesson.classId}/${lesson.subjectId}`)}
+          onClick={() =>
+            navigate(
+              `/classes/${lesson.classId}/${lesson.subjectId}${
+                activeTopic ? `?section=${encodeURIComponent(activeTopic.topicId)}` : ''
+              }`
+            )
+          }
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#263B91] hover:underline dark:text-[#BFE8FF]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           <span>
             {cls ? (language === 'bn' ? cls.titleBn : cls.title) : ''} ·{' '}
             {subj ? (language === 'bn' ? subj.titleBn : subj.title) : ''}
+            {activeTopic ? ` · ${language === 'bn' ? activeTopic.titleBn : activeTopic.title}` : ''}
           </span>
         </button>
 
@@ -582,36 +657,40 @@ export const LessonPlayerPage: React.FC = () => {
           </div>
 
           {/* Ask a Doubt Banner */}
-          <div className="glass-surface mt-5 flex flex-wrap items-center justify-between gap-3 rounded-3xl p-4 sm:px-6">
-            <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#172554] text-[#BFE8FF]">
-                <HelpCircle className="h-5 w-5" />
+          <ScrollReveal variant="soft" className="mt-5">
+            <div className="glass-surface flex flex-wrap items-center justify-between gap-3 rounded-3xl p-4 sm:px-6">
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#172554] text-[#BFE8FF]">
+                  <HelpCircle className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="font-display text-sm font-bold text-[#172033] dark:text-white">
+                    {language === 'bn' ? 'কোনো অংশ বুঝতে সমস্যা হচ্ছে?' : 'Stuck on a concept or formula?'}
+                  </p>
+                  <p className="text-xs text-[#64748B] dark:text-slate-400">
+                    {language === 'bn'
+                      ? 'আপনার পাঠ অনুযায়ী AI টিউটরকে যেকোনো প্রশ্ন করুন ও PDF লিংক পান'
+                      : 'Ask a doubt right now — AI Tutor loads this lesson context automatically'}
+                  </p>
+                </div>
               </div>
-              <div>
-                <p className="font-display text-sm font-bold text-[#172033] dark:text-white">
-                  {language === 'bn' ? 'কোনো অংশ বুঝতে সমস্যা হচ্ছে?' : 'Stuck on a concept or formula?'}
-                </p>
-                <p className="text-xs text-[#64748B] dark:text-slate-400">
-                  {language === 'bn'
-                    ? 'আপনার পাঠ অনুযায়ী AI টিউটরকে যেকোনো প্রশ্ন করুন ও PDF লিংক পান'
-                    : 'Ask a doubt right now — AI Tutor loads this lesson context automatically'}
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={() => openAiWithLesson(lesson, 'bangla_tutor')}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#172554] px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
+              >
+                <Bot className="h-4 w-4" />
+                <span>{language === 'bn' ? 'সন্দেহ জিজ্ঞাসা করুন (Ask AI)' : 'Ask AI Tutor'}</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => openAiWithLesson(lesson, 'bangla_tutor')}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#172554] px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
-            >
-              <Bot className="h-4 w-4" />
-              <span>{language === 'bn' ? 'সন্দেহ জিজ্ঞাসা করুন (Ask AI)' : 'Ask AI Tutor'}</span>
-            </button>
-          </div>
+          </ScrollReveal>
 
           {/* Lesson Details & Direct PDF Links (no overlay) */}
-          <div className="glass-surface mt-6 rounded-3xl p-6 sm:p-7">
+          <ScrollReveal variant="default" className="mt-6">
+            <div className="glass-surface rounded-3xl p-6 sm:p-7">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs font-medium text-[#263B91] dark:text-[#BFE8FF]">
+                {activeTopic ? `${language === 'bn' ? activeTopic.titleBn : activeTopic.title} · ` : ''}
                 {chap ? (language === 'bn' ? chap.titleBn : chap.title) : ''} ·{' '}
                 {catObj ? (language === 'bn' ? catObj.titleBn : catObj.title) : lesson.category} ·{' '}
                 {t(language, lesson.difficulty)}
@@ -686,10 +765,12 @@ export const LessonPlayerPage: React.FC = () => {
                 </div>
               </div>
             )}
-          </div>
+            </div>
+          </ScrollReveal>
 
           {/* AI-Generated Practice Lab (MCQs + Creative Questions) */}
-          <div className="glass-surface mt-6 rounded-3xl p-6 sm:p-7">
+          <ScrollReveal variant="default" className="mt-6">
+            <div className="glass-surface rounded-3xl p-6 sm:p-7">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
@@ -912,12 +993,14 @@ export const LessonPlayerPage: React.FC = () => {
                 )}
               </>
             )}
-          </div>
+            </div>
+          </ScrollReveal>
         </div>
 
         {/* Sidebar: Personal Notepad & Related Lessons */}
         <div className={theaterMode ? 'grid grid-cols-1 gap-6 lg:grid-cols-2' : 'space-y-6 lg:col-span-4'}>
-          <div className="glass-surface rounded-3xl p-6">
+          <ScrollReveal variant="soft">
+            <div className="glass-surface rounded-3xl p-6">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-bold text-[#172033] dark:text-white">
                 {t(language, 'personalNotes')}
@@ -961,42 +1044,75 @@ export const LessonPlayerPage: React.FC = () => {
               <Save className="h-3.5 w-3.5" />
               <span>{savingNote ? t(language, 'loading') : t(language, 'saveNote')}</span>
             </button>
-          </div>
+            </div>
+          </ScrollReveal>
 
-          <div className="glass-surface rounded-3xl p-6">
-            <h2 className="font-display text-base font-bold text-[#172033] dark:text-white">
-              {language === 'bn' ? 'সম্পর্কিত পাঠসমূহ' : 'Related Lessons'}
-            </h2>
-            <div className="mt-4 space-y-2.5">
+          <ScrollReveal variant="soft" delay={60}>
+            <div className="glass-surface rounded-3xl p-6">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-base font-bold text-[#172033] dark:text-white">
+                {activeTopic
+                  ? language === 'bn'
+                    ? `${activeTopic.titleBn} ও সম্পর্কিত ক্লাস`
+                    : `${activeTopic.title} & Related Classes`
+                  : language === 'bn'
+                    ? 'সম্পর্কিত ক্লাসসমূহ'
+                    : 'Related Classes'}
+              </h2>
+              <span className="font-mono-nums text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                {relatedLessons.length}
+              </span>
+            </div>
+            <div className="mt-4 max-h-[420px] space-y-2.5 overflow-y-auto pr-1">
               {relatedLessons.length === 0 ? (
                 <p className="text-xs text-[#64748B] dark:text-slate-400">{t(language, 'noResults')}</p>
               ) : (
-                relatedLessons.map((rel) => (
-                  <button
-                    key={rel.lessonId}
-                    type="button"
-                    onClick={() => navigate(`/lesson/${rel.lessonId}`)}
-                    className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#172554]/10 bg-white/80 px-3.5 py-3 text-left transition hover:bg-[#E7F5FF] dark:border-white/10 dark:bg-slate-800/75 dark:hover:bg-slate-800"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-[#172033] dark:text-white">
-                        {language === 'bn' ? rel.titleBn : rel.title}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">
-                        {rel.category === 'one_shot'
-                          ? language === 'bn'
-                            ? 'ওয়ান-শট রিভিশন'
-                            : 'One-Shot Revision'
-                          : language === 'bn'
-                            ? 'বেসিক থেকে প্রো'
-                            : 'Basic to Pro'}
-                      </p>
-                    </div>
-                  </button>
-                ))
+                relatedLessons.map((rel) => {
+                  const isSameSection = Boolean(activeTopic && rel.topicId === activeTopic.topicId);
+                  const relTopic =
+                    rel.topicId && rel.topicId !== 'general'
+                      ? topics.find((tp) => tp.topicId === rel.topicId)
+                      : undefined;
+                  return (
+                    <button
+                      key={rel.lessonId}
+                      type="button"
+                      onClick={() => navigate(`/lesson/${rel.lessonId}`)}
+                      className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-left transition ${
+                        isSameSection
+                          ? 'border-[#263B91]/25 bg-[#E7F5FF]/70 hover:bg-[#E7F5FF] dark:border-[#BFE8FF]/25 dark:bg-slate-800/90 dark:hover:bg-slate-800'
+                          : 'border-[#172554]/10 bg-white/80 hover:bg-[#E7F5FF] dark:border-white/10 dark:bg-slate-800/75 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-semibold text-[#172033] dark:text-white">
+                          {language === 'bn' ? rel.titleBn : rel.title}
+                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400">
+                          {relTopic && (
+                            <span className="rounded bg-[#172554]/10 px-1.5 py-0.5 text-[10px] font-bold text-[#172554] dark:bg-white/10 dark:text-[#BFE8FF]">
+                              {language === 'bn' ? relTopic.titleBn : relTopic.title}
+                            </span>
+                          )}
+                          <span>
+                            {rel.category === 'one_shot'
+                              ? language === 'bn'
+                                ? 'ওয়ান-শট রিভিশন'
+                                : 'One-Shot Revision'
+                              : language === 'bn'
+                                ? 'বেসিক থেকে প্রো'
+                                : 'Basic to Pro'}
+                          </span>
+                        </div>
+                      </div>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#263B91] dark:text-[#BFE8FF]" />
+                    </button>
+                  );
+                })
               )}
             </div>
-          </div>
+            </div>
+          </ScrollReveal>
         </div>
       </div>
     </div>
