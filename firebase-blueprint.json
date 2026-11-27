@@ -37,7 +37,7 @@
         "preferredLanguage": { "type": "string", "enum": ["bn", "en"] },
         "preferredTheme": { "type": "string", "enum": ["light", "dark"] },
         "role": { "type": "string", "enum": ["student", "admin", "owner"] },
-        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended", "banned"] },
         "dailyGoalMinutes": { "type": "integer" },
         "streakDays": { "type": "integer" },
         "lastActiveDate": { "type": "string", "maxLength": 20 },

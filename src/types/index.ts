@@ -1,7 +1,7 @@
 export type Language = 'bn' | 'en';
 export type ThemeMode = 'light' | 'dark';
 export type UserRole = 'student' | 'admin' | 'owner';
-export type AccountStatus = 'active' | 'suspended';
+export type AccountStatus = 'active' | 'suspended' | 'banned';
 export type LessonCategory = string;
 export type DifficultyLevel = 'beginner' | 'intermediate' | 'advanced';
 export type PublishStatus = 'published' | 'draft';
@@ -334,3 +334,15 @@ export interface ActivityLog {
   target: string;
   timestamp: unknown;
 }
+
+export interface StudentSignupNotification {
+  notifId: string;
+  studentUid: string;
+  studentId: string;
+  fullName: string;
+  classId: string;
+  source: string;
+  read: boolean;
+  createdAt: string;
+}
+

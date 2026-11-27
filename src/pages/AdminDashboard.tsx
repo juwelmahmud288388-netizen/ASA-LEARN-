@@ -3,9 +3,12 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  Ban,
   BarChart3,
+  Bell,
   BookOpen,
   Check,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -28,6 +31,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  UserCheck,
   UserPlus,
   Users,
   UserX,
@@ -36,20 +40,24 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import { collection, doc, getDocs, query, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDocs, query, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { GROUP_OPTIONS } from '../lib/subjectIcons';
 import {
   localAddAdmin,
   localAdminListStudents,
   localAdminRemoveStudent,
+  localAdminSetStudentBan,
   localAdminToggleStudentStatus,
   localClearAllDemos,
   localCreateStudentProfile,
   localDeleteContentItem,
   localListAdmins,
+  localListStudentNotifications,
+  localMarkStudentNotificationsRead,
   localRemoveAdmin,
   localSaveContentItem,
+  localSyncStudentAccountStatus,
   localToggleAdminActive,
 } from '../lib/localBackend';
 import { safeJsonFetch, shouldFallbackToLocal } from '../lib/safeFetch';
@@ -66,16 +74,18 @@ import type {
   NoticeLevel,
   PublishStatus,
   ResourceItem,
+  StudentSignupNotification,
   SubjectGroup,
   UserProfile,
 } from '../types';
 
-type AdminTab = 'overview' | 'videos' | 'curriculum' | 'admins' | 'students' | 'customize';
+type AdminTab = 'overview' | 'videos' | 'curriculum' | 'admins' | 'students' | 'student_management' | 'customize';
 type CurriculumEntity = 'subject' | 'class' | 'chapter' | 'announcement' | 'category';
 
 interface AdminStudentRow extends UserProfile {
   completedLessonsCount?: number;
   quizAttemptsCount?: number;
+  bannedAt?: string;
 }
 
 const CHART_COLORS = ['#172554', '#263B91', '#0284C7', '#0EA5E9', '#38BDF8', '#6366F1', '#14B8A6'];
@@ -150,6 +160,13 @@ export const AdminDashboard: React.FC = () => {
   const [newStuLang, setNewStuLang] = useState<'bn' | 'en'>('bn');
   const [confirmKickUid, setConfirmKickUid] = useState<string | null>(null);
   const [removingStudentUid, setRemovingStudentUid] = useState<string | null>(null);
+
+  // Separate Student Management section (Notifications + Ban/Unban)
+  const [studentNotifications, setStudentNotifications] = useState<StudentSignupNotification[]>([]);
+  const [mgmtSearch, setMgmtSearch] = useState('');
+  const [mgmtClassFilter, setMgmtClassFilter] = useState('all');
+  const [mgmtStatusFilter, setMgmtStatusFilter] = useState<'all' | 'active' | 'banned' | 'suspended'>('all');
+  const [banBusyUid, setBanBusyUid] = useState<string | null>(null);
 
   // Curriculum creation & editing
   const [entityType, setEntityType] = useState<CurriculumEntity>('subject');
@@ -295,7 +312,11 @@ export const AdminDashboard: React.FC = () => {
           credentials: 'include',
           headers,
         }),
-        safeJsonFetch<{ students?: AdminStudentRow[]; logs?: ActivityLog[] }>(
+        safeJsonFetch<{
+          students?: AdminStudentRow[];
+          logs?: ActivityLog[];
+          notifications?: StudentSignupNotification[];
+        }>(
           '/api/admin/students-list',
           { credentials: 'include', headers }
         ),
@@ -311,14 +332,34 @@ export const AdminDashboard: React.FC = () => {
       }
 
       let mergedStudents: AdminStudentRow[] = [];
+      const localNotifs = localListStudentNotifications();
+      const notifById = new Map<string, StudentSignupNotification>();
+
       if (studentsRes.ok && studentsRes.data) {
         if (Array.isArray(studentsRes.data.students)) mergedStudents = studentsRes.data.students;
         if (Array.isArray(studentsRes.data.logs)) setLogs(studentsRes.data.logs);
+        if (Array.isArray(studentsRes.data.notifications)) {
+          studentsRes.data.notifications.forEach((n) => {
+            if (n?.notifId) notifById.set(n.notifId, n);
+          });
+        }
+        localNotifs.forEach((n) => {
+          if (n?.notifId && !notifById.has(n.notifId)) notifById.set(n.notifId, n);
+        });
       } else if (shouldFallbackToLocal(studentsRes)) {
         const localStu = localAdminListStudents();
         mergedStudents = localStu.students;
         setLogs(localStu.logs);
+        localNotifs.forEach((n) => {
+          if (n?.notifId) notifById.set(n.notifId, n);
+        });
       }
+
+      setStudentNotifications(
+        Array.from(notifById.values()).sort(
+          (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+        )
+      );
 
       if (hasFirestoreAdminAuth) {
         try {
@@ -335,7 +376,13 @@ export const AdminDashboard: React.FC = () => {
               classId: String(d.classId || 'class-9'),
               preferredLanguage: d.preferredLanguage === 'en' ? 'en' : 'bn',
               role: 'student',
-              accountStatus: d.accountStatus === 'suspended' ? 'suspended' : 'active',
+              accountStatus:
+                d.accountStatus === 'banned'
+                  ? 'banned'
+                  : d.accountStatus === 'suspended'
+                    ? 'suspended'
+                    : 'active',
+              ...(d.bannedAt ? { bannedAt: String(d.bannedAt) } : {}),
               dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
               completedLessonsCount: 0,
               quizAttemptsCount: 0,
@@ -361,6 +408,7 @@ export const AdminDashboard: React.FC = () => {
       const localStu = localAdminListStudents();
       setStudents(localStu.students);
       setLogs(localStu.logs);
+      setStudentNotifications(localListStudentNotifications());
       setAdminAccounts(localListAdmins());
     }
   }, [isAdmin, hasFirestoreAdminAuth]);
@@ -368,6 +416,21 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => {
     void loadAdminExtras();
   }, [loadAdminExtras]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    const poll = () => {
+      if (document.visibilityState === 'visible') {
+        void loadAdminExtras();
+      }
+    };
+    const interval = window.setInterval(poll, 15000);
+    window.addEventListener('focus', poll);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', poll);
+    };
+  }, [isAdmin, loadAdminExtras]);
 
   const saveContentItem = async (
     collectionName: string,
@@ -568,7 +631,7 @@ export const AdminDashboard: React.FC = () => {
   }, [classes, lessons, students, language]);
 
   const activeStudentsCount = useMemo(
-    () => students.filter((s) => s.accountStatus !== 'suspended').length,
+    () => students.filter((s) => s.accountStatus !== 'suspended' && s.accountStatus !== 'banned').length,
     [students]
   );
   const totalQuestionsCount = useMemo(
@@ -1485,6 +1548,84 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
+  const handleMarkNotifRead = async (notifId?: string) => {
+    setStudentNotifications((prev) =>
+      prev.map((n) => (!notifId || n.notifId === notifId ? { ...n, read: true } : n))
+    );
+    localMarkStudentNotificationsRead(notifId);
+    try {
+      await safeJsonFetch<{ notifications?: StudentSignupNotification[] }>(
+        '/api/admin/student-notifications/mark-read',
+        {
+          method: 'POST',
+          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+          credentials: 'include',
+          body: JSON.stringify({ notifId: notifId || 'all' }),
+        }
+      );
+    } catch {
+      // Optimistic + local mark-read already applied
+    }
+  };
+
+  const handleSetStudentBan = async (stu: AdminStudentRow, ban: boolean) => {
+    setBanBusyUid(stu.uid);
+    const targetStatus: 'banned' | 'active' = ban ? 'banned' : 'active';
+    try {
+      const res = await safeJsonFetch<{ ok?: boolean; accountStatus?: string; error?: string }>(
+        `/api/admin/students/${encodeURIComponent(stu.uid)}/${ban ? 'ban' : 'unban'}`,
+        {
+          method: 'POST',
+          headers: getAdminAuthHeaders(),
+          credentials: 'include',
+        }
+      );
+
+      if (!res.ok) {
+        if (shouldFallbackToLocal(res)) {
+          localAdminSetStudentBan(stu.uid, ban);
+        } else {
+          throw new Error(res.errorMessage || `Could not ${ban ? 'ban' : 'unban'} student.`);
+        }
+      }
+
+      localSyncStudentAccountStatus(stu.uid, targetStatus);
+
+      if (hasFirestoreAdminAuth) {
+        try {
+          await setDoc(
+            doc(db, 'users', stu.uid),
+            {
+              accountStatus: targetStatus,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } catch {
+          // Non-blocking Firestore sync
+        }
+      }
+
+      setStudents((prev) =>
+        prev.map((item) => (item.uid === stu.uid ? { ...item, accountStatus: targetStatus } : item))
+      );
+      notify(
+        ban
+          ? language === 'bn'
+            ? `${stu.fullName} (${stu.studentId}) কে ব্যান করা হয়েছে — এই অ্যাকাউন্ট আর সাইটে প্রবেশ করতে পারবে না।`
+            : `Banned ${stu.fullName} (${stu.studentId}) — access to the site is now restricted.`
+          : language === 'bn'
+            ? `${stu.fullName} (${stu.studentId})-এর ব্যান তুলে নেওয়া হয়েছে।`
+            : `Unbanned ${stu.fullName} (${stu.studentId}) — access restored.`
+      );
+      void loadAdminExtras();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update student ban status.');
+    } finally {
+      setBanBusyUid(null);
+    }
+  };
+
   const persistSettingsObject = async (next: AppSettings, successLabel: string) => {
     setSavingBusy(true);
     try {
@@ -1587,17 +1728,44 @@ export const AdminDashboard: React.FC = () => {
     return true;
   });
 
+  const unreadNotifCount = useMemo(
+    () => studentNotifications.filter((n) => !n.read).length,
+    [studentNotifications]
+  );
+
+  const mgmtFilteredStudents = students.filter((s) => {
+    if (mgmtClassFilter !== 'all' && s.classId !== mgmtClassFilter) return false;
+    if (mgmtStatusFilter !== 'all' && s.accountStatus !== mgmtStatusFilter) return false;
+    const q = mgmtSearch.trim().toLowerCase();
+    if (
+      q &&
+      !s.fullName.toLowerCase().includes(q) &&
+      !s.studentId.toLowerCase().includes(q) &&
+      !(s.email || '').toLowerCase().includes(q) &&
+      !(s.phoneNumber || '').toLowerCase().includes(q)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
   const filteredAdminSubjects = subjects.filter(
     (s) => subjectListClassFilter === 'all' || s.classId === subjectListClassFilter
   );
 
-  // Cleanly Separated 6 Admin Tabs
-  const adminNav: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+  // Admin Tabs (preserving all existing 6 tabs + dedicated Student Management section)
+  const adminNav: Array<{ id: AdminTab; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'overview', label: language === 'bn' ? 'ওভারভিউ ও নোটিশ' : 'Overview & Notices', icon: <BarChart3 className="h-4 w-4" /> },
     { id: 'videos', label: language === 'bn' ? 'ক্লাস ও PDF রিসোর্স' : 'Lessons & PDFs', icon: <Video className="h-4 w-4" /> },
     { id: 'curriculum', label: language === 'bn' ? 'শ্রেণি, বিষয় ও কুইজ' : 'Classes, Subjects & Quizzes', icon: <FolderPlus className="h-4 w-4" /> },
     { id: 'admins', label: language === 'bn' ? 'অ্যাডমিন ও পাসওয়ার্ড' : 'Admin Access & Password', icon: <ShieldCheck className="h-4 w-4" /> },
     { id: 'students', label: language === 'bn' ? 'শিক্ষার্থীরা' : 'Students', icon: <Users className="h-4 w-4" /> },
+    {
+      id: 'student_management',
+      label: language === 'bn' ? 'স্টুডেন্ট ম্যানেজমেন্ট' : 'Student Management',
+      icon: <Bell className="h-4 w-4" />,
+      badge: unreadNotifCount,
+    },
     { id: 'customize', label: language === 'bn' ? 'যোগাযোগ ও ওয়েবসাইট' : 'Contacts & Website', icon: <Palette className="h-4 w-4" /> },
   ];
 
@@ -1653,6 +1821,11 @@ export const AdminDashboard: React.FC = () => {
             >
               {item.icon}
               <span>{item.label}</span>
+              {typeof item.badge === 'number' && item.badge > 0 && (
+                <span className="ml-0.5 inline-flex min-w-[18px] items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  {item.badge}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -1690,7 +1863,12 @@ export const AdminDashboard: React.FC = () => {
                 }`}
               >
                 {item.icon}
-                <span>{item.label}</span>
+                <span className="flex-1 truncate">{item.label}</span>
+                {typeof item.badge === 'number' && item.badge > 0 && (
+                  <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    {item.badge}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -1780,6 +1958,28 @@ export const AdminDashboard: React.FC = () => {
               </div>
               <button type="button" onClick={() => setStatusMsg(null)} className="text-[11px] opacity-70 hover:opacity-100">
                 ✕
+              </button>
+            </div>
+          )}
+
+          {unreadNotifCount > 0 && tab !== 'student_management' && (
+            <div className="glass-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#263B91]/25 bg-[#E7F5FF]/85 px-4 py-3 text-xs dark:border-[#BFE8FF]/25 dark:bg-slate-800/85">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl bg-[#172554] text-white dark:bg-[#BFE8FF] dark:text-[#172554]">
+                  <Bell className="h-3.5 w-3.5" />
+                </span>
+                <p className="font-semibold text-[#172033] dark:text-white">
+                  {language === 'bn'
+                    ? `${unreadNotifCount}টি নতুন শিক্ষার্থী অ্যাকাউন্ট তৈরি হয়েছে`
+                    : `${unreadNotifCount} new student account${unreadNotifCount === 1 ? '' : 's'} registered`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('student_management')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#172554] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
+              >
+                <span>{language === 'bn' ? 'স্টুডেন্ট ম্যানেজমেন্ট দেখুন' : 'View in Student Management'}</span>
               </button>
             </div>
           )}
@@ -3974,9 +4174,11 @@ export const AdminDashboard: React.FC = () => {
                           <td className="py-2.5 pr-3">
                             <span
                               className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
-                                s.accountStatus === 'suspended'
-                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                s.accountStatus === 'banned'
+                                  ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                                  : s.accountStatus === 'suspended'
+                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                    : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                               }`}
                             >
                               {s.accountStatus}
@@ -4028,6 +4230,261 @@ export const AdminDashboard: React.FC = () => {
                         <tr>
                           <td colSpan={8} className="py-6 text-center text-[#64748B]">
                             No student profiles found.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* SEPARATE STUDENT MANAGEMENT SECTION: SIGNUP NOTIFICATIONS + BAN/UNBAN */}
+          {tab === 'student_management' && (
+            <div key="tab-student-management" className="tab-panel-enter space-y-6">
+              {/* New Student Account Notifications */}
+              <div className="glass-surface rounded-3xl p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="inline-flex h-9 w-9 items-center justify-center rounded-2xl bg-[#172554]/10 text-[#172554] dark:bg-[#BFE8FF]/15 dark:text-[#BFE8FF]">
+                      <Bell className="h-4 w-4" />
+                    </span>
+                    <div>
+                      <h2 className="font-display text-base font-bold text-[#172033] dark:text-white">
+                        {language === 'bn'
+                          ? 'নতুন শিক্ষার্থী নিবন্ধন নোটিফিকেশন'
+                          : 'New Student Account Notifications'}
+                        {unreadNotifCount > 0 && (
+                          <span className="ml-2 inline-flex items-center rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                            {unreadNotifCount} {language === 'bn' ? 'নতুন' : 'unread'}
+                          </span>
+                        )}
+                      </h2>
+                      <p className="text-xs text-[#64748B] dark:text-slate-400">
+                        {language === 'bn'
+                          ? 'ওয়েবসাইটের যেকোনো জায়গা থেকে নতুন শিক্ষার্থী অ্যাকাউন্ট তৈরি হলেই এখানে নোটিফিকেশন আসবে।'
+                          : 'Real-time alerts whenever a new student account is created anywhere on the site.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void loadAdminExtras()}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs font-semibold text-[#172554] hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>{language === 'bn' ? 'রিফ্রেশ' : 'Refresh'}</span>
+                    </button>
+                    {unreadNotifCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkNotifRead()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#172554] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
+                      >
+                        <CheckCheck className="h-3.5 w-3.5" />
+                        <span>{language === 'bn' ? 'সব পঠিত চিহ্নিত করুন' : 'Mark All Read'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-4 max-h-72 space-y-2 overflow-y-auto pr-1">
+                  {studentNotifications.length === 0 ? (
+                    <p className="rounded-2xl border border-[#172554]/10 bg-white/60 py-6 text-center text-xs text-[#64748B] dark:border-white/10 dark:bg-slate-900/40 dark:text-slate-400">
+                      {language === 'bn'
+                        ? 'এখনো কোনো নতুন শিক্ষার্থী নিবন্ধন নোটিফিকেশন নেই।'
+                        : 'No new student registration notifications yet.'}
+                    </p>
+                  ) : (
+                    studentNotifications.map((notif) => (
+                      <div
+                        key={notif.notifId}
+                        className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs transition ${
+                          notif.read
+                            ? 'border-[#172554]/10 bg-white/65 dark:border-white/10 dark:bg-slate-900/40'
+                            : 'border-[#263B91]/30 bg-[#E7F5FF]/85 dark:border-[#BFE8FF]/30 dark:bg-slate-800/85'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          <span
+                            className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                              notif.read ? 'bg-slate-300 dark:bg-slate-600' : 'bg-red-600'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#172033] dark:text-white">
+                              {notif.fullName}{' '}
+                              <span className="font-mono-nums text-[11px] font-bold text-[#263B91] dark:text-[#BFE8FF]">
+                                ({notif.studentId})
+                              </span>
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">
+                              {notif.classId} · {notif.source || 'website'} ·{' '}
+                              {notif.createdAt ? formatTimestamp(notif.createdAt) : ''}
+                            </p>
+                          </div>
+                        </div>
+                        {!notif.read ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkNotifRead(notif.notifId)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#172554]/15 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#172554] hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
+                          >
+                            <Check className="h-3 w-3" />
+                            <span>{language === 'bn' ? 'পঠিত' : 'Mark Read'}</span>
+                          </button>
+                        ) : (
+                          <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-400">
+                            {language === 'bn' ? 'পঠিত' : 'Read'}
+                          </span>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* All Registered Student Accounts & Ban / Unban Control */}
+              <div className="glass-surface rounded-3xl p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-[#172033] dark:text-white">
+                      {language === 'bn'
+                        ? `সকল নিবন্ধিত শিক্ষার্থী অ্যাকাউন্ট (${mgmtFilteredStudents.length})`
+                        : `All Registered Student Accounts (${mgmtFilteredStudents.length})`}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-400">
+                      {language === 'bn'
+                        ? 'যেকোনো শিক্ষার্থী অ্যাকাউন্ট ব্যান করলে তারা ওয়েবসাইটে প্রবেশ করতে পারবে না; আনব্যান করলে পুনরায় প্রবেশ করতে পারবে।'
+                        : 'Ban any student account to restrict site access, or unban to restore access.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={mgmtSearch}
+                      onChange={(e) => setMgmtSearch(e.target.value)}
+                      placeholder={language === 'bn' ? 'নাম বা আইডি খুঁজুন...' : 'Search name or ID...'}
+                      className="rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                    />
+                    <select
+                      value={mgmtClassFilter}
+                      onChange={(e) => setMgmtClassFilter(e.target.value)}
+                      className="rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                    >
+                      <option value="all">{language === 'bn' ? 'সব শ্রেণি' : 'All Classes'}</option>
+                      {classes.map((c) => (
+                        <option key={c.classId} value={c.classId}>
+                          {c.title}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={mgmtStatusFilter}
+                      onChange={(e) => setMgmtStatusFilter(e.target.value as typeof mgmtStatusFilter)}
+                      className="rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                    >
+                      <option value="all">{language === 'bn' ? 'সব স্ট্যাটাস' : 'All Statuses'}</option>
+                      <option value="active">{language === 'bn' ? 'সক্রিয়' : 'Active'}</option>
+                      <option value="banned">{language === 'bn' ? 'ব্যানকৃত' : 'Banned'}</option>
+                      <option value="suspended">{language === 'bn' ? 'স্থগিত' : 'Suspended'}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#172554]/10 text-[#64748B] dark:border-white/10">
+                        <th className="py-2 pr-3">Student ID</th>
+                        <th className="py-2 pr-3">Name</th>
+                        <th className="py-2 pr-3">Class</th>
+                        <th className="py-2 pr-3">Registered</th>
+                        <th className="py-2 pr-3">Status</th>
+                        <th className="py-2">Access Control</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {mgmtFilteredStudents.map((s) => {
+                        const isBanned = s.accountStatus === 'banned';
+                        return (
+                          <tr key={s.uid} className="border-b border-[#172554]/5 dark:border-white/5">
+                            <td className="py-2.5 pr-3 font-mono-nums font-semibold text-[#172554] dark:text-[#BFE8FF]">
+                              {s.studentId}
+                            </td>
+                            <td className="py-2.5 pr-3 font-medium text-[#172033] dark:text-white">
+                              <div>{s.fullName}</div>
+                              {(s.phoneNumber || s.email) && (
+                                <div className="text-[10px] text-[#64748B] dark:text-slate-400">
+                                  {s.phoneNumber || s.email}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3">{s.classId}</td>
+                            <td className="py-2.5 pr-3 text-[#64748B] dark:text-slate-400">
+                              {s.createdAt ? formatTimestamp(s.createdAt) : '—'}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <span
+                                className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                  isBanned
+                                    ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                                    : s.accountStatus === 'suspended'
+                                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                      : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                }`}
+                              >
+                                {s.accountStatus}
+                              </span>
+                            </td>
+                            <td className="py-2.5">
+                              {isBanned ? (
+                                <button
+                                  type="button"
+                                  disabled={banBusyUid === s.uid}
+                                  onClick={() => void handleSetStudentBan(s, false)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+                                >
+                                  <UserCheck className="h-3.5 w-3.5" />
+                                  <span>
+                                    {banBusyUid === s.uid
+                                      ? language === 'bn'
+                                        ? 'আপডেট হচ্ছে...'
+                                        : 'Updating...'
+                                      : language === 'bn'
+                                        ? 'আনব্যান করুন'
+                                        : 'Unban'}
+                                  </span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={banBusyUid === s.uid}
+                                  onClick={() => void handleSetStudentBan(s, true)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-50 px-3 py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-400/30 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+                                >
+                                  <Ban className="h-3.5 w-3.5" />
+                                  <span>
+                                    {banBusyUid === s.uid
+                                      ? language === 'bn'
+                                        ? 'ব্যান হচ্ছে...'
+                                        : 'Banning...'
+                                      : language === 'bn'
+                                        ? 'ব্যান করুন'
+                                        : 'Ban'}
+                                  </span>
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {mgmtFilteredStudents.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="py-6 text-center text-[#64748B]">
+                            {language === 'bn' ? 'কোনো শিক্ষার্থী অ্যাকাউন্ট পাওয়া যায়নি।' : 'No student accounts found.'}
                           </td>
                         </tr>
                       )}

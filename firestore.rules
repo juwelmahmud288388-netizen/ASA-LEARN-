@@ -57,6 +57,11 @@ service cloud.firestore {
       return val is string && val.size() <= maxLen;
     }
 
+    function isNotBannedUser() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus != 'banned';
+    }
+
     // Validation Helpers
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'studentId', 'fullName', 'classId', 'preferredLanguage', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
@@ -68,7 +73,7 @@ service cloud.firestore {
         && data.preferredLanguage in ['bn', 'en']
         && (!('preferredTheme' in data) || data.preferredTheme in ['light', 'dark'])
         && data.role in ['student', 'admin', 'owner']
-        && data.accountStatus in ['active', 'suspended']
+        && data.accountStatus in ['active', 'suspended', 'banned']
         && (!('dailyGoalMinutes' in data) || (data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 5 && data.dailyGoalMinutes <= 600))
         && (!('streakDays' in data) || (data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 3650))
         && (!('lastActiveDate' in data) || isOptionalString(data.lastActiveDate, 20))
@@ -409,6 +414,7 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (isOwner(uid)
+            && existing().accountStatus != 'banned'
             && incoming().role == existing().role
             && incoming().accountStatus == existing().accountStatus
             && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'dailyGoalMinutes', 'activeBorder', 'updatedAt']))
@@ -511,45 +517,45 @@ service cloud.firestore {
     match /studentProgress/{progressId} {
       allow get: if isValidId(progressId) && isSignedIn() && (existing().studentId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.studentId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(progressId) && isValidStudentProgress(incoming()) && incoming().lastViewedAt == request.time;
-      allow update: if isVerifiedUser() && isValidId(progressId) && (existing().studentId == request.auth.uid || isAdmin()) && isValidStudentProgress(incoming()) && incoming().studentId == existing().studentId && incoming().lastViewedAt == request.time;
+      allow create: if isVerifiedUser() && isNotBannedUser() && isValidId(progressId) && isValidStudentProgress(incoming()) && incoming().lastViewedAt == request.time;
+      allow update: if isVerifiedUser() && isNotBannedUser() && isValidId(progressId) && (existing().studentId == request.auth.uid || isAdmin()) && isValidStudentProgress(incoming()) && incoming().studentId == existing().studentId && incoming().lastViewedAt == request.time;
       allow delete: if isSignedIn() && isValidId(progressId) && (existing().studentId == request.auth.uid || isAdmin());
     }
 
     match /bookmarks/{bookmarkId} {
       allow get: if isValidId(bookmarkId) && isSignedIn() && (existing().studentId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.studentId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(bookmarkId) && isValidBookmark(incoming()) && incoming().createdAt == request.time;
+      allow create: if isVerifiedUser() && isNotBannedUser() && isValidId(bookmarkId) && isValidBookmark(incoming()) && incoming().createdAt == request.time;
       allow delete: if isSignedIn() && isValidId(bookmarkId) && (existing().studentId == request.auth.uid || isAdmin());
     }
 
     match /studentNotes/{noteId} {
       allow get: if isValidId(noteId) && isSignedIn() && (existing().studentId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.studentId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(noteId) && isValidStudentNote(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser() && isValidId(noteId) && existing().studentId == request.auth.uid && isValidStudentNote(incoming()) && incoming().studentId == existing().studentId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isVerifiedUser() && isNotBannedUser() && isValidId(noteId) && isValidStudentNote(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isNotBannedUser() && isValidId(noteId) && existing().studentId == request.auth.uid && isValidStudentNote(incoming()) && incoming().studentId == existing().studentId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isSignedIn() && isValidId(noteId) && (existing().studentId == request.auth.uid || isAdmin());
     }
 
     match /quizAttempts/{attemptId} {
       allow get: if isValidId(attemptId) && isSignedIn() && (existing().studentId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.studentId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(attemptId) && isValidQuizAttempt(incoming()) && incoming().completedAt == request.time;
+      allow create: if isVerifiedUser() && isNotBannedUser() && isValidId(attemptId) && isValidQuizAttempt(incoming()) && incoming().completedAt == request.time;
       allow delete: if isAdmin() && isValidId(attemptId);
     }
 
     match /feedback/{feedbackId} {
       allow get: if isValidId(feedbackId) && isSignedIn() && (existing().studentId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.studentId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(feedbackId) && isValidFeedback(incoming()) && incoming().createdAt == request.time;
+      allow create: if isVerifiedUser() && isNotBannedUser() && isValidId(feedbackId) && isValidFeedback(incoming()) && incoming().createdAt == request.time;
       allow delete: if isAdmin() && isValidId(feedbackId);
     }
 
     match /aiConversations/{convId} {
       allow get: if isValidId(convId) && isSignedIn() && (existing().studentId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.studentId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(convId) && isValidAiConversation(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser() && isValidId(convId) && existing().studentId == request.auth.uid && isValidAiConversation(incoming()) && incoming().studentId == existing().studentId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isVerifiedUser() && isNotBannedUser() && isValidId(convId) && isValidAiConversation(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isNotBannedUser() && isValidId(convId) && existing().studentId == request.auth.uid && isValidAiConversation(incoming()) && incoming().studentId == existing().studentId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isSignedIn() && isValidId(convId) && (existing().studentId == request.auth.uid || isAdmin());
     }
 

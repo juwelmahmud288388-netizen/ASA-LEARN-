@@ -74,7 +74,7 @@ const RouterView: React.FC = () => {
 };
 
 const AppShell: React.FC = () => {
-  const { route, authLoading, curriculumLoading, appSettings } = useApp();
+  const { route, authLoading, curriculumLoading, appSettings, isBannedStudent, language, logout } = useApp();
   const [videoDone, setVideoDone] = useState(false);
   const [failsafeDone, setFailsafeDone] = useState(false);
 
@@ -85,7 +85,39 @@ const AppShell: React.FC = () => {
     };
   }, []);
 
+  const cleanRoute = route.split('?')[0] || '/';
+  const isAdminRoute = cleanRoute === '/admin';
   const showSplash = !failsafeDone && (!videoDone || authLoading || curriculumLoading);
+
+  if (isBannedStudent && !isAdminRoute) {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-4 py-12">
+        <div className="glass-surface max-w-md rounded-3xl border border-red-500/25 p-7 text-center shadow-xl">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-100 text-red-600 dark:bg-red-950/60 dark:text-red-400">
+            <svg className="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
+            </svg>
+          </div>
+          <h1 className="font-display mt-4 text-xl font-bold text-[#172033] dark:text-white">
+            {language === 'bn' ? 'অ্যাকাউন্ট নিষিদ্ধ (Banned) করা হয়েছে' : 'Account Access Restricted'}
+          </h1>
+          <p className="mt-2.5 text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
+            {language === 'bn'
+              ? 'অ্যাডমিনিস্ট্রেটর আপনার শিক্ষার্থী অ্যাকাউন্টটি ব্যান করেছেন। এই অ্যাকাউন্ট দিয়ে আপনি আর সাইটে প্রবেশ করতে পারবেন না।'
+              : 'Your student account has been banned by an administrator and is restricted from accessing ASA,LEARN.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="mt-6 inline-flex min-h-[42px] items-center justify-center rounded-xl bg-[#172554] px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-[#263B91] active:scale-95 dark:bg-[#BFE8FF] dark:text-[#172554]"
+          >
+            {language === 'bn' ? 'অ্যাকাউন্ট থেকে সাইন আউট করুন' : 'Sign Out'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <>
@@ -97,7 +129,7 @@ const AppShell: React.FC = () => {
       <div className="min-h-screen overflow-x-clip">
         <Navbar />
         <main className="min-h-[75dvh]">
-          <div key={route.split('?')[0] || '/'} className="page-enter">
+          <div key={cleanRoute} className="page-enter">
             <AppErrorBoundary>
               <RouterView />
             </AppErrorBoundary>

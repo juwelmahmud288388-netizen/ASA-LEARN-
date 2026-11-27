@@ -334,7 +334,8 @@ interface StoredStudentRecord {
   preferredLanguage: 'bn' | 'en';
   preferredTheme: 'light' | 'dark';
   role: 'student';
-  accountStatus: 'active' | 'suspended';
+  accountStatus: 'active' | 'suspended' | 'banned';
+  bannedAt?: string;
   dailyGoalMinutes: number;
   passcodeKey: string;
   passwordHash: string;
@@ -376,10 +377,22 @@ function sanitizeStudentProfile(rec: StoredStudentRecord) {
     preferredTheme: rec.preferredTheme,
     role: rec.role,
     accountStatus: rec.accountStatus,
+    ...(rec.bannedAt ? { bannedAt: rec.bannedAt } : {}),
     dailyGoalMinutes: rec.dailyGoalMinutes,
     createdAt: rec.createdAt,
     updatedAt: rec.updatedAt,
   };
+}
+
+interface StudentSignupNotificationRecord {
+  notifId: string;
+  studentUid: string;
+  studentId: string;
+  fullName: string;
+  classId: string;
+  source: string;
+  read: boolean;
+  createdAt: string;
 }
 
 interface ContentOverrideStore {
@@ -389,6 +402,7 @@ interface ContentOverrideStore {
   activityLogs: Array<Record<string, unknown>>;
   profileLikes: Record<string, string[]>;
   feedbacks: Array<Record<string, unknown>>;
+  studentNotifications: StudentSignupNotificationRecord[];
 }
 
 function loadContentOverrides(): ContentOverrideStore {
@@ -403,17 +417,81 @@ function loadContentOverrides(): ContentOverrideStore {
           activityLogs: Array.isArray(parsed.activityLogs) ? parsed.activityLogs : [],
           profileLikes: parsed.profileLikes && typeof parsed.profileLikes === 'object' ? parsed.profileLikes : {},
           feedbacks: Array.isArray(parsed.feedbacks) ? parsed.feedbacks : [],
+          studentNotifications: Array.isArray(parsed.studentNotifications) ? parsed.studentNotifications : [],
         };
       }
     }
   } catch {
     // Ignore parse errors
   }
-  return { upserts: {}, deletes: {}, activityLogs: [], profileLikes: {}, feedbacks: [] };
+  return { upserts: {}, deletes: {}, activityLogs: [], profileLikes: {}, feedbacks: [], studentNotifications: [] };
 }
 
 function saveContentOverrides(store: ContentOverrideStore): void {
   fs.writeFileSync(CONTENT_OVERRIDE_FILE, JSON.stringify(store, null, 2), { mode: 0o600 });
+}
+
+async function recordNewStudentNotification(
+  student: { uid: string; studentId: string; fullName: string; classId: string },
+  source: string
+): Promise<StudentSignupNotificationRecord> {
+  const now = new Date().toISOString();
+  const notifId = `stunotif_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const notif: StudentSignupNotificationRecord = {
+    notifId,
+    studentUid: student.uid,
+    studentId: student.studentId,
+    fullName: student.fullName,
+    classId: student.classId,
+    source,
+    read: false,
+    createdAt: now,
+  };
+  const overrides = loadContentOverrides();
+  overrides.studentNotifications = [notif, ...(overrides.studentNotifications || [])].slice(0, 200);
+  overrides.activityLogs = [
+    {
+      logId: `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      actorId: student.uid,
+      actorName: student.fullName,
+      action: 'STUDENT_REGISTERED',
+      target: `${student.fullName} (${student.studentId})`,
+      timestamp: now,
+    },
+    ...(overrides.activityLogs || []),
+  ].slice(0, 120);
+  saveContentOverrides(overrides);
+
+  try {
+    await adminDb.collection('activityLogs').doc(notifId).set({
+      logId: notifId,
+      actorId: student.uid,
+      actorName: student.fullName,
+      action: 'STUDENT_REGISTERED',
+      target: `${student.studentId} (${student.classId})`,
+      timestamp: FieldValue.serverTimestamp(),
+    });
+  } catch {
+    // Best-effort Firestore log sync
+  }
+
+  return notif;
+}
+
+async function isStudentAccountBanned(uid: string): Promise<boolean> {
+  if (!uid) return false;
+  const store = loadStudentStore();
+  if (store[uid]?.accountStatus === 'banned') return true;
+  if (store[uid]?.accountStatus === 'active') return false;
+  try {
+    const snap = await adminDb.collection('users').doc(uid).get();
+    if (snap.exists && snap.data()?.accountStatus === 'banned') {
+      return true;
+    }
+  } catch {
+    // Ignore when server lacks ADC permissions
+  }
+  return false;
 }
 
 function mergeCollectionWithOverrides<T extends Record<string, unknown>>(
@@ -926,6 +1004,16 @@ async function startServer() {
 
       await batch.commit();
 
+      await recordNewStudentNotification(
+        {
+          uid,
+          studentId,
+          fullName: String(fullName).trim().slice(0, 120),
+          classId: String(classId).trim().slice(0, 64),
+        },
+        'phone_registration'
+      );
+
       let customToken: string | null = null;
       try {
         customToken = await adminAuth.createCustomToken(uid, { role: 'student' });
@@ -1035,6 +1123,13 @@ async function startServer() {
         return;
       }
       const profile = userSnap.data()!;
+      if (profile.accountStatus === 'banned') {
+        res.status(403).json({
+          banned: true,
+          error: 'Your account has been banned by an administrator and cannot access ASA,LEARN.',
+        });
+        return;
+      }
       if (profile.accountStatus === 'suspended') {
         res.status(403).json({ error: 'This account has been deactivated by an administrator.' });
         return;
@@ -1133,6 +1228,16 @@ async function startServer() {
     const authUser = await resolveAuthUser(req);
     if (!authUser) {
       res.json({ user: null });
+      return;
+    }
+    if (await isStudentAccountBanned(authUser.uid)) {
+      res.clearCookie(SESSION_COOKIE_NAME);
+      res.clearCookie(STUDENT_COOKIE_NAME);
+      res.status(403).json({
+        banned: true,
+        user: null,
+        error: 'Your account has been banned by an administrator and cannot access ASA,LEARN.',
+      });
       return;
     }
     try {
@@ -1654,6 +1759,15 @@ async function startServer() {
       }
 
       const user = await resolveAuthUser(req);
+      if (user && user.role === 'student' && (await isStudentAccountBanned(user.uid))) {
+        res.clearCookie(STUDENT_COOKIE_NAME);
+        res.status(403).json({
+          success: false,
+          banned: true,
+          error: 'Your account has been banned by an administrator.',
+        });
+        return;
+      }
       const quotaKey = `${user?.uid || req.ip || 'guest'}_${new Date().toISOString().slice(0, 10)}`;
       const currentCount = memoryAiUsage.get(quotaKey) || 0;
       const limit = Number(aiSettings.dailyQuotaPerStudent || 40);
@@ -1835,6 +1949,12 @@ async function startServer() {
   // AI Study Plan Generator
   app.post('/api/ai/study-plan', async (req: Request, res: Response) => {
     try {
+      const caller = await resolveAuthUser(req);
+      if (caller && caller.role === 'student' && (await isStudentAccountBanned(caller.uid))) {
+        res.clearCookie(STUDENT_COOKIE_NAME);
+        res.status(403).json({ banned: true, error: 'Your account has been banned by an administrator.' });
+        return;
+      }
       if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'MY_GEMINI_API_KEY') {
         res.status(503).json({ error: 'GEMINI_API_KEY is not configured.' });
         return;
@@ -1883,6 +2003,12 @@ async function startServer() {
   app.post('/api/ai/tts', async (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     try {
+      const caller = await resolveAuthUser(req);
+      if (caller && caller.role === 'student' && (await isStudentAccountBanned(caller.uid))) {
+        res.clearCookie(STUDENT_COOKIE_NAME);
+        res.status(403).json({ success: false, banned: true, error: 'Your account has been banned by an administrator.' });
+        return;
+      }
       if (!getGeminiApiKey()) {
         res.status(503).json({ success: false, error: 'GEMINI_API_KEY is not configured.' });
         return;
@@ -2046,6 +2172,11 @@ async function startServer() {
       store[uid] = record;
       saveStudentStore(store);
 
+      await recordNewStudentNotification(
+        { uid, studentId, fullName: record.fullName, classId: record.classId },
+        'student_registration'
+      );
+
       // Best-effort Firestore mirror
       try {
         await adminDb.collection('users').doc(uid).set({
@@ -2107,6 +2238,14 @@ async function startServer() {
         return;
       }
 
+      if (match.accountStatus === 'banned') {
+        res.status(403).json({
+          banned: true,
+          error: 'Your account has been banned by an administrator and cannot access ASA,LEARN.',
+        });
+        return;
+      }
+
       if (match.accountStatus === 'suspended') {
         res.status(403).json({ error: 'This profile has been paused by an administrator.' });
         return;
@@ -2147,6 +2286,15 @@ async function startServer() {
       res.json({ profile: null });
       return;
     }
+    if (rec.accountStatus === 'banned') {
+      res.clearCookie(STUDENT_COOKIE_NAME);
+      res.status(403).json({
+        banned: true,
+        profile: null,
+        error: 'Your account has been banned by an administrator and cannot access ASA,LEARN.',
+      });
+      return;
+    }
     res.json({
       profile: sanitizeStudentProfile(rec),
       progressList: rec.progressList || [],
@@ -2166,6 +2314,14 @@ async function startServer() {
     const rec = store[stuUser.uid];
     if (!rec) {
       res.status(404).json({ error: 'Profile not found.' });
+      return;
+    }
+    if (rec.accountStatus === 'banned') {
+      res.clearCookie(STUDENT_COOKIE_NAME);
+      res.status(403).json({
+        banned: true,
+        error: 'Your account has been banned by an administrator.',
+      });
       return;
     }
     const { fullName, classId, preferredLanguage, preferredTheme, dailyGoalMinutes } = req.body || {};
@@ -2198,6 +2354,11 @@ async function startServer() {
     const rec = store[stuUser.uid];
     if (!rec) {
       res.status(404).json({ error: 'Profile not found.' });
+      return;
+    }
+    if (rec.accountStatus === 'banned') {
+      res.clearCookie(STUDENT_COOKIE_NAME);
+      res.status(403).json({ banned: true, error: 'Your account has been banned by an administrator.' });
       return;
     }
     const { lessonId, classId, subjectId, chapterId, completed } = req.body || {};
@@ -2258,6 +2419,11 @@ async function startServer() {
       res.status(404).json({ error: 'Profile not found.' });
       return;
     }
+    if (rec.accountStatus === 'banned') {
+      res.clearCookie(STUDENT_COOKIE_NAME);
+      res.status(403).json({ banned: true, error: 'Your account has been banned by an administrator.' });
+      return;
+    }
     const { itemId, itemType, title } = req.body || {};
     const idx = rec.bookmarks.findIndex((b) => b.itemId === itemId && b.itemType === itemType);
     if (idx >= 0) {
@@ -2286,6 +2452,11 @@ async function startServer() {
     const rec = store[stuUser.uid];
     if (!rec) {
       res.status(404).json({ error: 'Profile not found.' });
+      return;
+    }
+    if (rec.accountStatus === 'banned') {
+      res.clearCookie(STUDENT_COOKIE_NAME);
+      res.status(403).json({ banned: true, error: 'Your account has been banned by an administrator.' });
       return;
     }
     const { noteId, lessonId, subjectId, title, content } = req.body || {};
@@ -2320,6 +2491,11 @@ async function startServer() {
       res.status(404).json({ error: 'Profile not found.' });
       return;
     }
+    if (rec.accountStatus === 'banned') {
+      res.clearCookie(STUDENT_COOKIE_NAME);
+      res.status(403).json({ banned: true, error: 'Your account has been banned by an administrator.' });
+      return;
+    }
     rec.notes = rec.notes.filter((n) => n.noteId !== req.params.noteId);
     saveStudentStore(store);
     res.json({ notes: rec.notes });
@@ -2335,6 +2511,11 @@ async function startServer() {
     const rec = store[stuUser.uid];
     if (!rec) {
       res.status(404).json({ error: 'Profile not found.' });
+      return;
+    }
+    if (rec.accountStatus === 'banned') {
+      res.clearCookie(STUDENT_COOKIE_NAME);
+      res.status(403).json({ banned: true, error: 'Your account has been banned by an administrator.' });
       return;
     }
     const { quizId, lessonId, score, totalQuestions } = req.body || {};
@@ -2375,6 +2556,11 @@ async function startServer() {
     }
     const store = loadStudentStore();
     const stuRec = stuUser ? store[stuUser.uid] : undefined;
+    if (stuRec?.accountStatus === 'banned') {
+      res.clearCookie(STUDENT_COOKIE_NAME);
+      res.status(403).json({ banned: true, error: 'Your account has been banned by an administrator.' });
+      return;
+    }
     const id = String(feedbackId || `fb_${crypto.randomBytes(6).toString('hex')}`);
     const now = new Date().toISOString();
     const numRating = Math.min(5, Math.max(1, Math.round(Number(rating) || 5)));
@@ -2669,10 +2855,17 @@ async function startServer() {
           classId: String(d.classId || 'class-9'),
           preferredLanguage: d.preferredLanguage === 'en' ? 'en' : 'bn',
           role: 'student',
-          accountStatus: d.accountStatus === 'suspended' ? 'suspended' : 'active',
+          accountStatus:
+            d.accountStatus === 'banned'
+              ? 'banned'
+              : d.accountStatus === 'suspended'
+                ? 'suspended'
+                : 'active',
+          ...(d.bannedAt ? { bannedAt: String(d.bannedAt) } : {}),
           dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
           completedLessonsCount: 0,
           quizAttemptsCount: 0,
+          ...(d.createdAt ? { createdAt: String(d.createdAt) } : {}),
         });
       });
     } catch {
@@ -2682,7 +2875,33 @@ async function startServer() {
     const students = Array.from(mergedMap.values()).sort(
       (a, b) => Number(b.completedLessonsCount || 0) - Number(a.completedLessonsCount || 0) || String(a.fullName || '').localeCompare(String(b.fullName || ''))
     );
-    res.json({ students, logs: overrides.activityLogs || [] });
+    res.json({
+      students,
+      logs: overrides.activityLogs || [],
+      notifications: overrides.studentNotifications || [],
+    });
+  });
+
+  app.get('/api/admin/student-notifications', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const overrides = loadContentOverrides();
+    const notifications = overrides.studentNotifications || [];
+    const unreadCount = notifications.filter((n) => !n.read).length;
+    res.json({ notifications, unreadCount });
+  });
+
+  app.post('/api/admin/student-notifications/mark-read', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const { notifId } = req.body || {};
+    const overrides = loadContentOverrides();
+    const current = overrides.studentNotifications || [];
+    if (!notifId || notifId === 'all') {
+      overrides.studentNotifications = current.map((n) => ({ ...n, read: true }));
+    } else {
+      const targetId = String(notifId);
+      overrides.studentNotifications = current.map((n) => (n.notifId === targetId ? { ...n, read: true } : n));
+    }
+    saveContentOverrides(overrides);
+    const unreadCount = overrides.studentNotifications.filter((n) => !n.read).length;
+    res.json({ notifications: overrides.studentNotifications, unreadCount });
   });
 
   app.post('/api/admin/students/password-only', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
@@ -2724,6 +2943,22 @@ async function startServer() {
       };
       store[uid] = rec;
       saveStudentStore(store);
+
+      await recordNewStudentNotification(
+        { uid, studentId, fullName: rec.fullName, classId: rec.classId },
+        'admin_portal'
+      );
+
+      try {
+        await adminDb.collection('users').doc(uid).set({
+          ...sanitizeStudentProfile(rec),
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      } catch {
+        // Best-effort Firestore mirror
+      }
+
       res.status(201).json({ student: sanitizeStudentProfile(rec) });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Could not create student.' });
@@ -2765,6 +3000,89 @@ async function startServer() {
     } catch {
       res.status(404).json({ error: 'Student profile not found.' });
     }
+  });
+
+  const handleSetStudentBan = async (req: AuthenticatedRequest, res: Response, ban: boolean) => {
+    const uid = String(req.params.uid || '').trim();
+    if (!uid) {
+      res.status(400).json({ error: 'Student UID is required.' });
+      return;
+    }
+    const targetStatus: 'banned' | 'active' = ban ? 'banned' : 'active';
+    const now = new Date().toISOString();
+    const store = loadStudentStore();
+    const rec = store[uid];
+    let updatedLocal = false;
+    let updatedRemote = false;
+    let studentLabel = rec ? `${rec.fullName} (${rec.studentId})` : uid;
+
+    if (rec) {
+      rec.accountStatus = targetStatus;
+      if (ban) {
+        rec.bannedAt = now;
+      } else {
+        delete rec.bannedAt;
+      }
+      rec.updatedAt = now;
+      saveStudentStore(store);
+      updatedLocal = true;
+    }
+
+    try {
+      const snap = await adminDb.collection('users').doc(uid).get();
+      if (snap.exists) {
+        const d = snap.data() || {};
+        studentLabel = `${String(d.fullName || rec?.fullName || uid)} (${String(d.studentId || rec?.studentId || uid)})`;
+        await adminDb.collection('users').doc(uid).set(
+          {
+            accountStatus: targetStatus,
+            ...(ban ? { bannedAt: now } : { bannedAt: FieldValue.delete() }),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        updatedRemote = true;
+      } else if (rec) {
+        await adminDb.collection('users').doc(uid).set(
+          {
+            ...sanitizeStudentProfile(rec),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+    } catch {
+      // Best-effort Firestore sync
+    }
+
+    if (!updatedLocal && !updatedRemote) {
+      res.status(404).json({ error: 'Student profile not found.' });
+      return;
+    }
+
+    const overrides = loadContentOverrides();
+    overrides.activityLogs = [
+      {
+        logId: `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        actorId: req.authUser?.uid || 'admin-primary',
+        actorName: req.authUser?.name || 'Admin Portal',
+        action: ban ? 'BANNED_STUDENT' : 'UNBANNED_STUDENT',
+        target: studentLabel,
+        timestamp: now,
+      },
+      ...(overrides.activityLogs || []),
+    ].slice(0, 120);
+    saveContentOverrides(overrides);
+
+    res.json({ ok: true, uid, accountStatus: targetStatus });
+  };
+
+  app.post('/api/admin/students/:uid/ban', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    void handleSetStudentBan(req, res, true);
+  });
+
+  app.post('/api/admin/students/:uid/unban', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    void handleSetStudentBan(req, res, false);
   });
 
   const handleAdminRemoveStudent = async (req: AuthenticatedRequest, res: Response) => {

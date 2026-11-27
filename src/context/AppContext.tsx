@@ -42,6 +42,7 @@ import {
   localRecordProgress,
   localRecordQuizAttempt,
   localSaveNote,
+  localSyncStudentAccountStatus,
   localToggleBookmark,
   localUnlockStudentProfile,
   localUpdateStudentProfile,
@@ -126,6 +127,7 @@ export interface FirestoreSyncStats {
 interface AppContextValue {
   firebaseUser: FirebaseUser | null;
   userProfile: UserProfile | null;
+  isBannedStudent: boolean;
   authLoading: boolean;
   isAdmin: boolean;
   currentAdmin: AdminAccount | null;
@@ -223,6 +225,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [route, setRoute] = useState<string>(() => window.location.pathname || '/');
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [isBannedStudent, setIsBannedStudent] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [adminSessionActive, setAdminSessionActive] = useState(false);
   const [currentAdmin, setCurrentAdmin] = useState<AdminAccount | null>(null);
@@ -734,6 +737,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const meRes = await safeJsonFetch<{
         profile?: UserProfile;
+        banned?: boolean;
         progressList?: StudentProgress[];
         bookmarks?: BookmarkItem[];
         notes?: StudentNote[];
@@ -742,6 +746,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headers: getStudentAuthHeaders(),
         credentials: 'include',
       });
+
+      if (meRes.status === 403 && meRes.data?.banned) {
+        try {
+          sessionStorage.removeItem(STUDENT_TOKEN_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+        localLogoutStudent();
+        setUserProfile(null);
+        setIsBannedStudent(true);
+        setAuthLoading(false);
+        return;
+      }
 
       const hydrated =
         meRes.ok && meRes.data?.profile
@@ -755,6 +772,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : localGetCurrentStudent();
 
       if (hydrated?.profile) {
+        if (hydrated.profile.accountStatus === 'banned') {
+          try {
+            sessionStorage.removeItem(STUDENT_TOKEN_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+          localLogoutStudent();
+          setUserProfile(null);
+          setIsBannedStudent(true);
+          setAuthLoading(false);
+          return;
+        }
+        setIsBannedStudent(false);
         if (meRes.ok && meRes.data?.profile) {
           void localMirrorStudentState(hydrated);
         }
@@ -781,6 +811,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     return () => unsub();
   }, []);
+
+  // Active Student Ban Enforcement (focus/interval check + Firestore listener when signed in)
+  useEffect(() => {
+    if (!userProfile?.uid || userProfile.role !== 'student') return;
+
+    const enforceIfBanned = async () => {
+      const localCur = localGetCurrentStudent();
+      if (localCur?.profile?.uid === userProfile.uid && localCur.profile.accountStatus === 'banned') {
+        try {
+          sessionStorage.removeItem(STUDENT_TOKEN_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+        localLogoutStudent();
+        setUserProfile(null);
+        setIsBannedStudent(true);
+        return;
+      }
+      const res = await safeJsonFetch<{ profile?: UserProfile; banned?: boolean }>('/api/student/profile/me', {
+        headers: getStudentAuthHeaders(),
+        credentials: 'include',
+      });
+      if ((res.status === 403 && res.data?.banned) || res.data?.profile?.accountStatus === 'banned') {
+        localSyncStudentAccountStatus(userProfile.uid, 'banned');
+        try {
+          sessionStorage.removeItem(STUDENT_TOKEN_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+        localLogoutStudent();
+        setUserProfile(null);
+        setIsBannedStudent(true);
+      }
+    };
+
+    const onFocus = () => {
+      void enforceIfBanned();
+    };
+    window.addEventListener('focus', onFocus);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void enforceIfBanned();
+      }
+    }, 25000);
+
+    let unsubDoc: (() => void) | undefined;
+    if (firebaseUser?.uid) {
+      unsubDoc = onSnapshot(
+        doc(db, 'users', firebaseUser.uid),
+        (snap) => {
+          if (snap.exists() && snap.data()?.accountStatus === 'banned') {
+            localSyncStudentAccountStatus(firebaseUser.uid, 'banned');
+            localLogoutStudent();
+            setUserProfile(null);
+            setIsBannedStudent(true);
+          }
+        },
+        () => {
+          // ignore listener permission errors
+        }
+      );
+    }
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(interval);
+      if (unsubDoc) unsubDoc();
+    };
+  }, [userProfile?.uid, userProfile?.role, firebaseUser?.uid]);
 
   // Real-time Public & Admin Firestore Cloud Sync (works for all visitors without Firebase Auth)
   useEffect(() => {
@@ -1472,6 +1571,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw new Error(res.errorMessage || 'Could not create profile.');
       }
 
+      setIsBannedStudent(false);
       setUserProfile(bundle.profile);
       setProgressList(bundle.progressList);
       setBookmarks(bundle.bookmarks);
@@ -1559,6 +1659,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       throw new Error(res.errorMessage || 'Could not unlock profile.');
     }
 
+    if (bundle.profile.accountStatus === 'banned') {
+      throw new Error('Your account has been banned by an administrator and cannot access ASA,LEARN.');
+    }
+
+    setIsBannedStudent(false);
     setUserProfile(bundle.profile);
     setProgressList(bundle.progressList);
     setBookmarks(bundle.bookmarks);
@@ -1797,6 +1902,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       signOut(auth),
     ]);
     setUserProfile(null);
+    setIsBannedStudent(false);
     setProgressList([]);
     setBookmarks([]);
     setNotes([]);
@@ -2339,6 +2445,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const value: AppContextValue = {
     firebaseUser,
     userProfile,
+    isBannedStudent,
     authLoading,
     isAdmin,
     currentAdmin,

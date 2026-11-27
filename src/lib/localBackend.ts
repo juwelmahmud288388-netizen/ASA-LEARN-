@@ -1,6 +1,7 @@
 import { buildInitialSeedData, DEFAULT_APP_SETTINGS } from './defaultCurriculum';
 import { createClientId } from './utils';
 import type {
+  AccountStatus,
   ActivityLog,
   AdminAccount,
   Announcement,
@@ -17,6 +18,7 @@ import type {
   ResourceItem,
   StudentNote,
   StudentProgress,
+  StudentSignupNotification,
   SubjectItem,
   TopicItem,
   UserProfile,
@@ -24,6 +26,7 @@ import type {
 
 const STUDENTS_STORAGE_KEY = 'asa_local_students_v1';
 const ACTIVE_STUDENT_UID_KEY = 'asa_local_student_uid_v1';
+const STUDENT_NOTIFICATIONS_STORAGE_KEY = 'asa_local_student_notifications_v1';
 const ADMIN_AUTH_STORAGE_KEY = 'asa_local_admin_auth_v1';
 const ADMIN_SESSION_STORAGE_KEY = 'asa_local_admin_session_v1';
 const CO_ADMINS_STORAGE_KEY = 'asa_local_co_admins_v1';
@@ -92,6 +95,35 @@ function loadStudentsMap(): Record<string, LocalStudentBundle> {
 
 function saveStudentsMap(map: Record<string, LocalStudentBundle>): void {
   writeJson(STUDENTS_STORAGE_KEY, map);
+}
+
+export function localListStudentNotifications(): StudentSignupNotification[] {
+  return readJson<StudentSignupNotification[]>(STUDENT_NOTIFICATIONS_STORAGE_KEY, []);
+}
+
+export function localRecordStudentNotification(profile: UserProfile, source = 'student_registration'): void {
+  const existing = localListStudentNotifications();
+  const notif: StudentSignupNotification = {
+    notifId: createClientId('stunotif'),
+    studentUid: profile.uid,
+    studentId: profile.studentId,
+    fullName: profile.fullName,
+    classId: profile.classId,
+    source,
+    read: false,
+    createdAt: new Date().toISOString(),
+  };
+  writeJson(STUDENT_NOTIFICATIONS_STORAGE_KEY, [notif, ...existing].slice(0, 200));
+}
+
+export function localMarkStudentNotificationsRead(notifId?: string): StudentSignupNotification[] {
+  const existing = localListStudentNotifications();
+  const next =
+    !notifId || notifId === 'all'
+      ? existing.map((n) => ({ ...n, read: true }))
+      : existing.map((n) => (n.notifId === notifId ? { ...n, read: true } : n));
+  writeJson(STUDENT_NOTIFICATIONS_STORAGE_KEY, next);
+  return next;
 }
 
 // ============================================================================
@@ -179,6 +211,7 @@ export async function localCreateStudentProfile(payload: {
   map[uid] = bundle;
   saveStudentsMap(map);
   localStorage.setItem(ACTIVE_STUDENT_UID_KEY, uid);
+  localRecordStudentNotification(bundle.profile, 'student_registration');
 
   return {
     profile: bundle.profile,
@@ -202,6 +235,10 @@ export async function localUnlockStudentProfile(password: string) {
     throw new Error(
       'No profile found for this password. Create a new profile first if this is a new device or passcode.'
     );
+  }
+
+  if (match.profile.accountStatus === 'banned') {
+    throw new Error('Your account has been banned by an administrator and cannot access ASA,LEARN.');
   }
 
   if (match.profile.accountStatus === 'suspended') {
@@ -257,7 +294,7 @@ export function localUpdateStudentProfile(
   if (!activeUid) return null;
   const map = loadStudentsMap();
   const bundle = map[activeUid];
-  if (!bundle) return null;
+  if (!bundle || bundle.profile.accountStatus === 'banned') return null;
 
   bundle.profile = {
     ...bundle.profile,
@@ -284,7 +321,7 @@ export function localRecordProgress(payload: {
   if (!activeUid) return null;
   const map = loadStudentsMap();
   const bundle = map[activeUid];
-  if (!bundle) return null;
+  if (!bundle || bundle.profile.accountStatus === 'banned') return null;
 
   const now = new Date().toISOString();
   const existingIdx = bundle.progressList.findIndex((p) => p.lessonId === payload.lessonId);
@@ -322,7 +359,7 @@ export function localToggleBookmark(itemId: string, itemType: BookmarkItem['item
   if (!activeUid) return null;
   const map = loadStudentsMap();
   const bundle = map[activeUid];
-  if (!bundle) return null;
+  if (!bundle || bundle.profile.accountStatus === 'banned') return null;
 
   const exists = bundle.bookmarks.find((b) => b.itemId === itemId && b.itemType === itemType);
   if (exists) {
@@ -353,7 +390,7 @@ export function localSaveNote(note: {
   if (!activeUid) return null;
   const map = loadStudentsMap();
   const bundle = map[activeUid];
-  if (!bundle) return null;
+  if (!bundle || bundle.profile.accountStatus === 'banned') return null;
 
   const now = new Date().toISOString();
   const noteId = note.noteId || createClientId('note');
@@ -383,7 +420,7 @@ export function localDeleteNote(noteId: string) {
   if (!activeUid) return null;
   const map = loadStudentsMap();
   const bundle = map[activeUid];
-  if (!bundle) return null;
+  if (!bundle || bundle.profile.accountStatus === 'banned') return null;
 
   bundle.notes = bundle.notes.filter((n) => n.noteId !== noteId);
   map[activeUid] = bundle;
@@ -396,7 +433,7 @@ export function localRecordQuizAttempt(quizId: string, lessonId: string, score: 
   if (!activeUid) return null;
   const map = loadStudentsMap();
   const bundle = map[activeUid];
-  if (!bundle) return null;
+  if (!bundle || bundle.profile.accountStatus === 'banned') return null;
 
   const numericScore = Number(score || 0);
   bundle.quizAttempts.unshift({
@@ -606,6 +643,25 @@ export function localAdminToggleStudentStatus(uid: string) {
   bundle.profile.updatedAt = new Date().toISOString();
   saveStudentsMap(map);
   return { ok: true, accountStatus: bundle.profile.accountStatus };
+}
+
+export function localAdminSetStudentBan(uid: string, ban: boolean) {
+  const map = loadStudentsMap();
+  const bundle = map[uid];
+  if (!bundle) throw new Error('Student profile not found.');
+  bundle.profile.accountStatus = ban ? 'banned' : 'active';
+  bundle.profile.updatedAt = new Date().toISOString();
+  saveStudentsMap(map);
+  return { ok: true, accountStatus: bundle.profile.accountStatus };
+}
+
+export function localSyncStudentAccountStatus(uid: string, status: AccountStatus): void {
+  const map = loadStudentsMap();
+  const bundle = map[uid];
+  if (!bundle) return;
+  bundle.profile.accountStatus = status;
+  bundle.profile.updatedAt = new Date().toISOString();
+  saveStudentsMap(map);
 }
 
 export function localAdminRemoveStudent(uid: string) {
