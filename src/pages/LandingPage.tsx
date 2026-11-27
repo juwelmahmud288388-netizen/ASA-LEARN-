@@ -338,7 +338,7 @@ export const LandingPage: React.FC = () => {
 
   return (
     <>
-      {/* 1. Full-Screen Video Hero Opening with Fixed Background Video & Scroll-Driven Scale/Fade Content */}
+      {/* 1. Full-Screen Video Hero Opening with Stable Background Video & Scroll-Driven Scale/Fade Content */}
       <section
         ref={heroSectionRef}
         aria-label={language === 'bn' ? 'স্বাগতম পরিচিতি' : 'Welcome Hero'}
@@ -348,7 +348,7 @@ export const LandingPage: React.FC = () => {
         <motion.div
           aria-hidden="true"
           style={prefersReducedMotion ? undefined : { opacity: heroVideoOpacity }}
-          className="fixed inset-0 -z-10 pointer-events-none overflow-hidden"
+          className="fixed inset-0 -z-10 pointer-events-none overflow-hidden bg-[#0A192F] dark:bg-[#070E24]"
         >
           <video
             src={HERO_BANNER_VIDEO_PATH}
@@ -357,22 +357,26 @@ export const LandingPage: React.FC = () => {
             loop
             playsInline
             preload="auto"
-            className="h-full w-full object-cover object-center md:object-fill"
+            className="h-full w-full object-cover object-center"
           />
         </motion.div>
 
-        {/* Contrast Scrim Preserving Brand Legibility in Both Light and Dark Themes */}
+        {/* Balanced Dark-Navy Contrast Scrim Keeping Glowing Wave Lines Vivid & Text Razor-Sharp */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-0 bg-[#F5F9FF]/35 dark:bg-[#070E24]/78"
+          className="pointer-events-none absolute inset-0 z-0 bg-gradient-to-b from-[#0A192F]/45 via-[#0F2544]/35 to-[#0A192F]/70 dark:from-[#070E24]/55 dark:via-[#0A192F]/45 dark:to-[#070E24]/80"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 bg-[radial-gradient(ellipse_at_center,rgba(10,25,47,0.62)_0%,rgba(15,37,68,0.22)_58%,transparent_100%)] dark:bg-[radial-gradient(ellipse_at_center,rgba(7,14,36,0.72)_0%,rgba(10,25,47,0.32)_58%,transparent_100%)]"
         />
         <motion.div
           aria-hidden="true"
           style={prefersReducedMotion ? undefined : { opacity: heroScrimExtraOpacity }}
-          className="pointer-events-none absolute inset-0 z-0 bg-[#F5F9FF] opacity-0 dark:bg-[#070E24]"
+          className="pointer-events-none absolute inset-0 z-0 bg-[#0A192F] opacity-0 dark:bg-[#070E24]"
         />
 
-        {/* Centered Welcome Heading with Scroll-Driven Scale Down & Fade */}
+        {/* Centered Welcome Heading with Day (#F8FAFC + #0A192F/#0F2544) & Night (Navy + #BFE8FF) Adaptive Palette */}
         <motion.div
           style={
             prefersReducedMotion
@@ -383,13 +387,17 @@ export const LandingPage: React.FC = () => {
                   opacity: heroHeadingOpacity,
                 }
           }
-          className="relative z-10 mx-auto flex w-full max-w-4xl flex-1 items-center justify-center px-5 pt-6 pb-4 text-center will-change-transform sm:px-8 lg:px-12"
+          className="relative z-10 mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center px-5 pt-6 pb-4 text-center will-change-transform sm:px-8 lg:px-12"
         >
-          <h1 className="font-display text-3xl font-extrabold leading-[1.18] tracking-tight text-[#172554] drop-shadow-[0_1px_12px_rgba(255,255,255,0.85)] sm:text-5xl lg:text-[3.35rem] dark:text-[#BFE8FF] dark:drop-shadow-[0_2px_18px_rgba(7,14,36,0.9)] text-balance">
+          <h1 className="font-display text-3xl font-extrabold leading-[1.2] tracking-tight text-[#F8FAFC] [text-shadow:0_2px_20px_rgba(10,25,47,0.95),0_1px_4px_rgba(15,37,68,0.9)] sm:text-5xl lg:text-[3.35rem] dark:text-[#BFE8FF] dark:[text-shadow:0_2px_22px_rgba(23,37,84,0.98),0_0_32px_rgba(38,59,145,0.55)] text-balance">
             {language === 'bn'
               ? 'স্বাগতম! শিক্ষার্থী, অভিভাবক ও বন্ধুদের জানাই আন্তরিক শুভেচ্ছা'
               : 'Welcome! Warm Greetings to Students, Guardians & Friends'}
           </h1>
+          <div
+            aria-hidden="true"
+            className="mt-5 h-[2px] w-24 rounded-full bg-gradient-to-r from-[#0F2544]/30 via-[#F8FAFC]/85 to-[#0F2544]/30 dark:from-[#172554]/40 dark:via-[#BFE8FF]/85 dark:to-[#172554]/40"
+          />
         </motion.div>
 
         {/* Lightweight Bottom Scroll Indicator (Cleared Above Mobile Bottom Nav) */}
@@ -408,7 +416,7 @@ export const LandingPage: React.FC = () => {
           <button
             type="button"
             onClick={scrollToMainSections}
-            className="group inline-flex min-h-[44px] items-center gap-2 rounded-2xl border border-[#172554]/15 bg-white/90 px-4 py-2 text-xs font-semibold text-[#172554] shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-[#263B91]/40 hover:bg-[#E7F5FF] active:scale-[0.98] dark:border-[#BFE8FF]/20 dark:bg-[#0F1736]/90 dark:text-[#BFE8FF] dark:hover:bg-slate-800"
+            className="group inline-flex min-h-[44px] items-center gap-2 rounded-2xl border border-[#F8FAFC]/25 bg-[#0F2544]/85 px-4 py-2 text-xs font-semibold text-[#F8FAFC] shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-[#F8FAFC]/45 hover:bg-[#0A192F] active:scale-[0.98] dark:border-[#BFE8FF]/25 dark:bg-[#0F1736]/90 dark:text-[#BFE8FF] dark:hover:border-[#BFE8FF]/45 dark:hover:bg-[#172554]"
           >
             <span>
               {language === 'bn'
