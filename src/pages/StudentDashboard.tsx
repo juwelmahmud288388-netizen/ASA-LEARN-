@@ -421,7 +421,8 @@ export const StudentDashboard: React.FC = () => {
         </aside>
 
         {/* Main Panel */}
-        <main className="space-y-6 lg:col-span-9">
+        <main className="lg:col-span-9">
+          <div key={tab} className="tab-panel-enter space-y-6">
           {tab === 'overview' && (
             <>
               <ScrollReveal variant="soft">
@@ -1024,6 +1025,7 @@ export const StudentDashboard: React.FC = () => {
               </form>
             </div>
           )}
+          </div>
         </main>
       </div>
     </div>

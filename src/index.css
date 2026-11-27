@@ -111,7 +111,7 @@
 }
 
 .page-enter {
-  animation: pageFadeIn 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: pageFadeIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes smoothFadeSlide {
@@ -126,7 +126,19 @@
 }
 
 .smooth-fade-in {
-  animation: smoothFadeSlide 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: smoothFadeSlide 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tab-panel-enter {
+  animation: smoothFadeSlide 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.modal-backdrop-enter {
+  animation: pageFadeIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.modal-panel-enter {
+  animation: smoothFadeSlide 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .scroll-reveal {
@@ -172,7 +184,10 @@
     scroll-behavior: auto;
   }
   .page-enter,
-  .smooth-fade-in {
+  .smooth-fade-in,
+  .tab-panel-enter,
+  .modal-backdrop-enter,
+  .modal-panel-enter {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;

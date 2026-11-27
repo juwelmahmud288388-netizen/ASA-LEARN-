@@ -17,13 +17,11 @@ import {
   MonitorPlay,
   RotateCcw,
   Save,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ScrollReveal } from '../components/ScrollReveal';
 import { t } from '../i18n/translations';
-import { localGenerateLessonPractice } from '../lib/localBackend';
 import {
   deleteCachedOfflineVideo,
   downloadVideoToDevice,
@@ -32,7 +30,6 @@ import {
   isDirectPlayableVideoUrl,
   saveOfflineMetaEntry,
 } from '../lib/offlineVideo';
-import { safeJsonFetch, shouldFallbackToLocal } from '../lib/safeFetch';
 import { extractYouTubeId, getYouTubeEmbedUrl } from '../lib/utils';
 
 export const LessonPlayerPage: React.FC = () => {
@@ -55,7 +52,6 @@ export const LessonPlayerPage: React.FC = () => {
     progressList,
     bookmarks,
     notes,
-    refreshCurriculum,
     toggleLessonComplete,
     recordLessonView,
     toggleBookmark,
@@ -85,13 +81,13 @@ export const LessonPlayerPage: React.FC = () => {
 
   const hasStudentAccess = Boolean(userProfile?.uid || firebaseUser?.uid);
 
-  // Quiz & Creative Questions State
-  const lessonQuiz = quizzes.find((q) => q.lessonId === lessonId);
+  // Quiz & Creative Questions State (Manual / Curated only)
+  const rawLessonQuiz = quizzes.find((q) => q.lessonId === lessonId);
+  const lessonQuiz =
+    rawLessonQuiz && !rawLessonQuiz.quizId.startsWith('quiz_ai_') ? rawLessonQuiz : undefined;
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [openCqAnswers, setOpenCqAnswers] = useState<Record<string, boolean>>({});
-  const [practiceBusy, setPracticeBusy] = useState(false);
-  const [practiceError, setPracticeError] = useState<string | null>(null);
 
   // Personal Notepad State
   const existingNote = useMemo(() => notes.find((n) => n.lessonId === lessonId), [notes, lessonId]);
@@ -111,7 +107,6 @@ export const LessonPlayerPage: React.FC = () => {
     setAnswers({});
     setQuizSubmitted(false);
     setOpenCqAnswers({});
-    setPracticeError(null);
   }, [lessonId, existingNote?.noteId]);
 
   useEffect(() => {
@@ -337,44 +332,6 @@ export const LessonPlayerPage: React.FC = () => {
     );
   };
 
-  const handleGenerateAiPractice = async () => {
-    setPracticeBusy(true);
-    setPracticeError(null);
-    try {
-      const payload = {
-        lessonId: lesson.lessonId,
-        title: lesson.title,
-        description: lesson.description || lesson.descriptionBn || '',
-        classId: cls?.title || lesson.classId,
-        subjectId: subj?.title || lesson.subjectId,
-      };
-      const res = await safeJsonFetch<{ ok?: boolean; error?: string }>(
-        '/api/ai/lesson-practice',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify(payload),
-        }
-      );
-      if (!res.ok) {
-        if (shouldFallbackToLocal(res)) {
-          localGenerateLessonPractice(payload);
-        } else {
-          throw new Error(res.errorMessage || 'Could not generate AI practice questions.');
-        }
-      }
-      setAnswers({});
-      setQuizSubmitted(false);
-      setOpenCqAnswers({});
-      await refreshCurriculum();
-    } catch (err) {
-      setPracticeError(err instanceof Error ? err.message : 'AI practice generation failed.');
-    } finally {
-      setPracticeBusy(false);
-    }
-  };
-
   const handleQuizSubmit = async () => {
     if (!lessonQuiz) return;
     let correct = 0;
@@ -445,15 +402,15 @@ export const LessonPlayerPage: React.FC = () => {
         </p>
         <p className="mt-1 max-w-md text-xs text-slate-300">
           {language === 'bn'
-            ? 'এই পাঠের ভিডিও এখনো যুক্ত হয়নি। নিচের স্টাডি নোট, PDF ও MCQ অনুশীলন করুন।'
-            : 'Video lecture not uploaded yet — study notes, PDF resources, and practice quizzes are ready below.'}
+            ? 'এই পাঠের ভিডিও এখনো যুক্ত হয়নি। নিচের স্টাডি নোট ও PDF ব্যবহার করুন।'
+            : 'Video lecture not uploaded yet — study notes and PDF resources are ready below.'}
         </p>
       </div>
     );
   };
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 py-6 sm:px-6 lg:px-8">
+    <div key={lesson.lessonId} className="tab-panel-enter mx-auto max-w-[1320px] px-4 py-6 sm:px-6 lg:px-8">
       {/* Top Breadcrumb & Action Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
@@ -768,70 +725,33 @@ export const LessonPlayerPage: React.FC = () => {
             </div>
           </ScrollReveal>
 
-          {/* AI-Generated Practice Lab (MCQs + Creative Questions) */}
-          <ScrollReveal variant="default" className="mt-6">
-            <div className="glass-surface rounded-3xl p-6 sm:p-7">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
-                  {language === 'bn' ? 'AI-জেনারেটেড প্র্যাকটিস সেশন' : 'AI-Generated Practice'}
-                </p>
-                <h2 className="font-display mt-0.5 text-xl font-bold text-[#172033] dark:text-white">
-                  {language === 'bn' ? 'MCQ ও সৃজনশীল/সংক্ষিপ্ত প্রশ্ন (CQ)' : 'MCQs & Creative Questions (CQ)'}
-                </h2>
-              </div>
+          {/* Curated Lesson Practice (Only shown when manually authored questions exist) */}
+          {lessonQuiz &&
+            (lessonQuiz.questions.length > 0 || (lessonQuiz.creativeQuestions?.length ?? 0) > 0) && (
+              <ScrollReveal variant="default" className="mt-6">
+                <div className="glass-surface rounded-3xl p-6 sm:p-7">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
+                        {language === 'bn' ? 'পাঠ অনুশীলনী' : 'Lesson Practice'}
+                      </p>
+                      <h2 className="font-display mt-0.5 text-xl font-bold text-[#172033] dark:text-white">
+                        {language === 'bn' ? 'MCQ ও সংক্ষিপ্ত প্রশ্ন অনুশীলন' : 'Practice Questions'}
+                      </h2>
+                    </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {quizSubmitted && lessonQuiz && (
-                  <span className="font-mono-nums rounded-xl bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
-                    {language === 'bn' ? 'স্কোর' : 'Score'}: {quizScore} / {lessonQuiz.questions.length}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  disabled={practiceBusy}
-                  onClick={() => void handleGenerateAiPractice()}
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#172554]/20 bg-white/85 px-4 py-2 text-xs font-semibold text-[#172554] transition hover:bg-[#E7F5FF] disabled:opacity-50 dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
-                >
-                  {practiceBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                  <span>
-                    {practiceBusy
-                      ? language === 'bn'
-                        ? 'AI তৈরি করছে...'
-                        : 'Generating...'
-                      : lessonQuiz
-                        ? language === 'bn'
-                          ? 'নতুন AI প্রশ্ন তৈরি করুন'
-                          : 'Refresh AI Practice'
-                        : language === 'bn'
-                          ? 'AI প্র্যাকটিস তৈরি করুন'
-                          : 'Generate AI Practice'}
-                  </span>
-                </button>
-              </div>
-            </div>
+                    {quizSubmitted && (
+                      <span className="font-mono-nums rounded-xl bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+                        {language === 'bn' ? 'স্কোর' : 'Score'}: {quizScore} / {lessonQuiz.questions.length}
+                      </span>
+                    )}
+                  </div>
 
-            {practiceError && (
-              <div className="mt-4 rounded-xl border border-red-500/25 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-200">
-                {practiceError}
-              </div>
-            )}
-
-            {!lessonQuiz || (lessonQuiz.questions.length === 0 && (!lessonQuiz.creativeQuestions || lessonQuiz.creativeQuestions.length === 0)) ? (
-              <div className="mt-5 rounded-2xl border border-dashed border-[#172554]/20 p-6 text-center dark:border-white/15">
-                <p className="text-sm text-[#64748B] dark:text-slate-300">
-                  {language === 'bn'
-                    ? 'এই ক্লাসের জন্য স্বয়ংক্রিয় MCQ ও সৃজনশীল প্রশ্ন তৈরি করতে উপরের "AI প্র্যাকটিস তৈরি করুন" বাটনে ক্লিক করুন।'
-                    : 'Click "Generate AI Practice" above to create instant bilingual MCQs and Creative Questions (CQ) for this lesson.'}
-                </p>
-              </div>
-            ) : (
-              <>
-                {/* Part A: Instant Scoring MCQs */}
-                {lessonQuiz.questions.length > 0 && (
-                  <div className="mt-5">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                      {t(language, 'mcqQuiz')} ({lessonQuiz.questions.length})
+                  {/* Part A: Instant Scoring MCQs */}
+                  {lessonQuiz.questions.length > 0 && (
+                    <div className="mt-5">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                        {t(language, 'mcqQuiz')} ({lessonQuiz.questions.length})
                     </h3>
                     <div className="mt-4 space-y-6">
                       {lessonQuiz.questions.map((q, qIdx) => {
@@ -991,10 +911,9 @@ export const LessonPlayerPage: React.FC = () => {
                     </div>
                   </div>
                 )}
-              </>
+                </div>
+              </ScrollReveal>
             )}
-            </div>
-          </ScrollReveal>
         </div>
 
         {/* Sidebar: Personal Notepad & Related Lessons */}

@@ -416,109 +416,6 @@ function saveContentOverrides(store: ContentOverrideStore): void {
   fs.writeFileSync(CONTENT_OVERRIDE_FILE, JSON.stringify(store, null, 2), { mode: 0o600 });
 }
 
-async function generateLessonPracticeWithAi(opts: {
-  lessonId: string;
-  title: string;
-  description?: string;
-  classId?: string;
-  subjectId?: string;
-}) {
-  if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-
-  const response = await generateWithRetry('gemini-4-hydrogen', {
-    contents: `You are an NCTB Bangladeshi School Curriculum AI Examiner (${opts.classId || 'Class 6-10'}, Subject: ${opts.subjectId || 'General'}).
-Based on this video class title and description:
-Title: "${opts.title}"
-Description: "${opts.description || opts.title}"
-
-Generate bilingual practice assessment in BOTH English and natural Unicode Bangla (বাংলা):
-1) 4 Multiple Choice Questions (MCQs) with 4 options each, accurate correctIndex (0-3), and concise explanations.
-2) 2 Creative / Short Questions (CQs / সৃজনশীল ও সংক্ষিপ্ত প্রশ্ন) each with a brief scenario stem, 3 progressive sub-questions (a/ক, b/খ, c/গ), and a clear model answer.`,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          questions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                question: { type: Type.STRING },
-                questionBn: { type: Type.STRING },
-                options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                optionsBn: { type: Type.ARRAY, items: { type: Type.STRING } },
-                correctIndex: { type: Type.INTEGER },
-                explanation: { type: Type.STRING },
-                explanationBn: { type: Type.STRING },
-              },
-              required: ['question', 'questionBn', 'options', 'optionsBn', 'correctIndex', 'explanation', 'explanationBn'],
-            },
-          },
-          creativeQuestions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                stem: { type: Type.STRING },
-                stemBn: { type: Type.STRING },
-                questions: { type: Type.ARRAY, items: { type: Type.STRING } },
-                questionsBn: { type: Type.ARRAY, items: { type: Type.STRING } },
-                modelAnswer: { type: Type.STRING },
-                modelAnswerBn: { type: Type.STRING },
-              },
-              required: ['stem', 'stemBn', 'questions', 'questionsBn', 'modelAnswer', 'modelAnswerBn'],
-            },
-          },
-        },
-        required: ['questions', 'creativeQuestions'],
-      },
-    },
-  });
-
-  const parsed = JSON.parse((response.text ?? '{}').trim());
-  const suffix = crypto.randomBytes(3).toString('hex');
-  const questions = (Array.isArray(parsed.questions) ? parsed.questions : []).slice(0, 6).map(
-    (q: Record<string, unknown>, idx: number) => ({
-      id: `aiq_${suffix}_${idx + 1}`,
-      question: String(q.question || ''),
-      questionBn: String(q.questionBn || q.question || ''),
-      options: Array.isArray(q.options) ? q.options.slice(0, 4).map(String) : ['Option A', 'Option B', 'Option C', 'Option D'],
-      optionsBn: Array.isArray(q.optionsBn) ? q.optionsBn.slice(0, 4).map(String) : undefined,
-      correctIndex: Math.min(Math.max(Number(q.correctIndex || 0), 0), 3),
-      explanation: String(q.explanation || ''),
-      explanationBn: String(q.explanationBn || q.explanation || ''),
-    })
-  );
-
-  const creativeQuestions = (Array.isArray(parsed.creativeQuestions) ? parsed.creativeQuestions : []).slice(0, 3).map(
-    (cq: Record<string, unknown>, idx: number) => ({
-      id: `aicq_${suffix}_${idx + 1}`,
-      stem: String(cq.stem || ''),
-      stemBn: String(cq.stemBn || cq.stem || ''),
-      questions: Array.isArray(cq.questions) ? cq.questions.map(String) : [],
-      questionsBn: Array.isArray(cq.questionsBn) ? cq.questionsBn.map(String) : undefined,
-      modelAnswer: String(cq.modelAnswer || ''),
-      modelAnswerBn: String(cq.modelAnswerBn || cq.modelAnswer || ''),
-    })
-  );
-
-  const now = new Date().toISOString();
-  return {
-    quizId: `quiz_ai_${opts.lessonId}_${suffix}`.slice(0, 60),
-    lessonId: opts.lessonId,
-    title: `${opts.title} — AI Practice`,
-    questions,
-    creativeQuestions,
-    status: 'published',
-    createdAt: now,
-    updatedAt: now,
-  };
-}
-
 function mergeCollectionWithOverrides<T extends Record<string, unknown>>(
   baseItems: T[],
   idField: string,
@@ -1935,48 +1832,6 @@ async function startServer() {
     }
   });
 
-  // AI Quiz Generator
-  app.post('/api/ai/quiz', async (req: Request, res: Response) => {
-    try {
-      if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'MY_GEMINI_API_KEY') {
-        res.status(503).json({ error: 'GEMINI_API_KEY is not configured.' });
-        return;
-      }
-
-      const { classTitle = 'Class 9', subjectTitle = 'Mathematics', topicTitle = 'Trigonometry', language = 'en', count = 4 } =
-        req.body || {};
-      const safeCount = Math.min(Math.max(Number(count) || 4, 3), 8);
-
-      const response = await generateWithRetry('gemini-4-hydrogen', {
-        contents: `Generate ${safeCount} Bangladesh NCTB-aligned Board-standard multiple-choice practice questions for ${classTitle}, Subject: ${subjectTitle}, Topic: ${topicTitle}. Language: ${
-          language === 'bn' ? 'Bangla (বাংলা)' : 'English'
-        }. Ensure formulas, units, terminology, and textbook rules strictly match NCTB Classes 6–10 textbooks, with 4 plausible options and a concise explanation.`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                question: { type: Type.STRING },
-                options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                correctIndex: { type: Type.INTEGER },
-                explanation: { type: Type.STRING },
-              },
-              required: ['question', 'options', 'correctIndex', 'explanation'],
-            },
-          },
-        },
-      });
-
-      const parsed = JSON.parse((response.text ?? '[]').trim());
-      res.json({ questions: parsed });
-    } catch (err) {
-      const parsed = extractRetryError(err);
-      res.status(parsed.status).json({ error: parsed.message });
-    }
-  });
-
   // AI Study Plan Generator
   app.post('/api/ai/study-plan', async (req: Request, res: Response) => {
     try {
@@ -2332,32 +2187,6 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // On-demand AI Practice Generator (MCQs + Creative Questions) for any Lesson
-  app.post('/api/ai/lesson-practice', async (req: Request, res: Response) => {
-    try {
-      const { lessonId, title, description, classId, subjectId } = req.body || {};
-      if (!lessonId || !title) {
-        res.status(400).json({ error: 'lessonId and title are required.' });
-        return;
-      }
-      const generated = await generateLessonPracticeWithAi({ lessonId, title, description, classId, subjectId });
-      if (!generated) {
-        res.status(503).json({ error: 'GEMINI_API_KEY is not configured.' });
-        return;
-      }
-
-      const overrides = loadContentOverrides();
-      if (!overrides.upserts.quizzes) overrides.upserts.quizzes = {};
-      overrides.upserts.quizzes![generated.quizId] = generated as unknown as Record<string, unknown>;
-      saveContentOverrides(overrides);
-
-      res.json({ ok: true, quiz: generated });
-    } catch (err) {
-      const parsed = extractRetryError(err);
-      res.status(parsed.status).json({ error: parsed.message });
-    }
-  });
-
   // Student Learning Sync Endpoints (Progress, Bookmarks, Notes, Quiz Attempts)
   app.post('/api/student/learning/progress', async (req: Request, res: Response) => {
     const stuUser = resolveStudentCookie(req);
@@ -2692,29 +2521,6 @@ async function startServer() {
       });
       overrides.activityLogs = overrides.activityLogs.slice(0, 40);
 
-      let generatedQuiz: Record<string, unknown> | null = null;
-      if (colName === 'lessons' && autoGeneratePractice !== false) {
-        const existingQuiz = Object.values(overrides.upserts.quizzes || {}).find((q) => q.lessonId === id);
-        if (!existingQuiz) {
-          try {
-            const aiPractice = await generateLessonPracticeWithAi({
-              lessonId: id,
-              title: String(cleanItem.title || ''),
-              description: String(cleanItem.description || ''),
-              classId: String(cleanItem.classId || ''),
-              subjectId: String(cleanItem.subjectId || ''),
-            });
-            if (aiPractice) {
-              if (!overrides.upserts.quizzes) overrides.upserts.quizzes = {};
-              overrides.upserts.quizzes![aiPractice.quizId] = aiPractice as unknown as Record<string, unknown>;
-              generatedQuiz = aiPractice as unknown as Record<string, unknown>;
-            }
-          } catch {
-            // Do not fail lesson publishing if AI practice generation hits rate limits
-          }
-        }
-      }
-
       saveContentOverrides(overrides);
 
       try {
@@ -2741,17 +2547,11 @@ async function startServer() {
         } else if (colName === 'announcements') {
           await writeDoc('notices');
         }
-        if (generatedQuiz && typeof generatedQuiz.quizId === 'string') {
-          await adminDb.collection('quizzes').doc(generatedQuiz.quizId).set(
-            { ...generatedQuiz, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() },
-            { merge: true }
-          );
-        }
       } catch {
         // Best-effort Firestore sync
       }
 
-      res.json({ ok: true, id, item: cleanItem, generatedQuiz });
+      res.json({ ok: true, id, item: cleanItem });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save item.' });
     }
@@ -3047,7 +2847,7 @@ async function startServer() {
   app.post('/api/admin/students/:uid/remove', requireAdmin, handleAdminRemoveStudent);
   app.delete('/api/admin/students/:uid', requireAdmin, handleAdminRemoveStudent);
 
-  // Admin AI Auto-Fill Lesson + Quiz Generator
+  // Admin AI Auto-Fill Lesson Helper (Titles, Descriptions & Metadata Only)
   app.post('/api/admin/ai/autofill-lesson', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'MY_GEMINI_API_KEY') {
@@ -3062,7 +2862,7 @@ async function startServer() {
 
       const response = await generateWithRetry('gemini-4-hydrogen', {
         contents: `You are an academic curriculum designer for Bangladeshi Class 6-10 students (${classTitle}, ${subjectTitle}).
-Create structured bilingual (English + natural Unicode Bangla) metadata and a 3-question MCQ quiz for this topic: "${String(topicPrompt).trim()}".`,
+Create structured bilingual (English + natural Unicode Bangla) lesson title, description, difficulty, duration, and learning objectives for this topic: "${String(topicPrompt).trim()}".`,
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
@@ -3075,24 +2875,8 @@ Create structured bilingual (English + natural Unicode Bangla) metadata and a 3-
               difficulty: { type: Type.STRING },
               durationMinutes: { type: Type.INTEGER },
               objectives: { type: Type.ARRAY, items: { type: Type.STRING } },
-              questions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    question: { type: Type.STRING },
-                    questionBn: { type: Type.STRING },
-                    options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    optionsBn: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    correctIndex: { type: Type.INTEGER },
-                    explanation: { type: Type.STRING },
-                    explanationBn: { type: Type.STRING },
-                  },
-                  required: ['question', 'questionBn', 'options', 'optionsBn', 'correctIndex', 'explanation', 'explanationBn'],
-                },
-              },
             },
-            required: ['title', 'titleBn', 'description', 'descriptionBn', 'difficulty', 'durationMinutes', 'objectives', 'questions'],
+            required: ['title', 'titleBn', 'description', 'descriptionBn', 'difficulty', 'durationMinutes', 'objectives'],
           },
         },
       });
@@ -3105,7 +2889,7 @@ Create structured bilingual (English + natural Unicode Bangla) metadata and a 3-
     }
   });
 
-  // Admin AI Full Module Builder (Chapter + Topic + Lesson + Quiz in one click)
+  // Admin AI Curriculum Metadata Builder (Chapter + Topic + Lesson Titles/Descriptions)
   app.post('/api/admin/ai/generate-module', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'MY_GEMINI_API_KEY') {
@@ -3119,8 +2903,8 @@ Create structured bilingual (English + natural Unicode Bangla) metadata and a 3-
       }
 
       const response = await generateWithRetry('gemini-4-hydrogen', {
-        contents: `Create a complete mini learning module for ${classId} (${subjectId}) based on: "${String(prompt).trim()}".
-Include bilingual English & natural Unicode Bangla titles/descriptions for 1 chapter, 1 topic, 1 lesson, and 3 MCQ quiz questions.`,
+        contents: `Create a structured curriculum draft for ${classId} (${subjectId}) based on: "${String(prompt).trim()}".
+Include bilingual English & natural Unicode Bangla titles/descriptions for 1 chapter, 1 topic, and 1 lesson.`,
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
@@ -3138,24 +2922,8 @@ Include bilingual English & natural Unicode Bangla titles/descriptions for 1 cha
               lessonDescBn: { type: Type.STRING },
               difficulty: { type: Type.STRING },
               objectives: { type: Type.ARRAY, items: { type: Type.STRING } },
-              questions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    question: { type: Type.STRING },
-                    questionBn: { type: Type.STRING },
-                    options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    optionsBn: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    correctIndex: { type: Type.INTEGER },
-                    explanation: { type: Type.STRING },
-                    explanationBn: { type: Type.STRING },
-                  },
-                  required: ['question', 'questionBn', 'options', 'optionsBn', 'correctIndex', 'explanation', 'explanationBn'],
-                },
-              },
             },
-            required: ['chapterTitle', 'chapterTitleBn', 'topicTitle', 'topicTitleBn', 'lessonTitle', 'lessonTitleBn', 'lessonDesc', 'lessonDescBn', 'difficulty', 'questions'],
+            required: ['chapterTitle', 'chapterTitleBn', 'topicTitle', 'topicTitleBn', 'lessonTitle', 'lessonTitleBn', 'lessonDesc', 'lessonDescBn', 'difficulty'],
           },
         },
       });
@@ -3166,7 +2934,6 @@ Include bilingual English & natural Unicode Bangla titles/descriptions for 1 cha
       const chapterId = `chap_ai_${suffix}`;
       const topicId = `top_ai_${suffix}`;
       const lessonId = `les_ai_${suffix}`;
-      const quizId = `quiz_ai_${suffix}`;
 
       const chapter = {
         chapterId,
@@ -3214,24 +2981,11 @@ Include bilingual English & natural Unicode Bangla titles/descriptions for 1 cha
         createdAt: now,
         updatedAt: now,
       };
-      const quiz = {
-        quizId,
-        lessonId,
-        title: `${gen.lessonTitle} Quiz`,
-        status: 'published',
-        questions: (Array.isArray(gen.questions) ? gen.questions : []).map((q: Record<string, unknown>, i: number) => ({
-          id: `aiq_${i + 1}_${suffix}`,
-          ...q,
-        })),
-        createdAt: now,
-        updatedAt: now,
-      };
 
       const overrides = loadContentOverrides();
       overrides.upserts.chapters = { ...(overrides.upserts.chapters || {}), [chapterId]: chapter };
       overrides.upserts.topics = { ...(overrides.upserts.topics || {}), [topicId]: topic };
       overrides.upserts.lessons = { ...(overrides.upserts.lessons || {}), [lessonId]: lesson };
-      overrides.upserts.quizzes = { ...(overrides.upserts.quizzes || {}), [quizId]: quiz };
       overrides.activityLogs.unshift({
         logId: `log_${Date.now()}`,
         actorId: req.authUser?.uid || 'admin',
@@ -3248,13 +3002,12 @@ Include bilingual English & natural Unicode Bangla titles/descriptions for 1 cha
           adminDb.collection('topics').doc(topicId).set({ ...topic, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }),
           adminDb.collection('lessons').doc(lessonId).set({ ...lesson, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }),
           adminDb.collection('videos').doc(lessonId).set({ ...lesson, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }),
-          adminDb.collection('quizzes').doc(quizId).set({ ...quiz, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }),
         ]);
       } catch {
         // Best-effort Firestore sync (client also syncs)
       }
 
-      res.status(201).json({ ok: true, chapter, topic, lesson, quiz });
+      res.status(201).json({ ok: true, chapter, topic, lesson });
     } catch (err) {
       const parsed = extractRetryError(err);
       res.status(parsed.status).json({ error: parsed.message });

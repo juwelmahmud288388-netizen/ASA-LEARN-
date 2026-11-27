@@ -123,7 +123,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
         )}
 
         {tab === 'unlock' ? (
-          <form onSubmit={handleUnlock} className="mt-5 space-y-4">
+          <form key="tab-unlock" onSubmit={handleUnlock} className="tab-panel-enter mt-5 space-y-4">
             <div>
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                 {t(language, 'mobileOrStudentId')}
@@ -160,7 +160,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
             </button>
           </form>
         ) : (
-          <form onSubmit={handleCreate} className="mt-5 space-y-4">
+          <form key="tab-create" onSubmit={handleCreate} className="tab-panel-enter mt-5 space-y-4">
             <div>
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                 {t(language, 'fullName')}

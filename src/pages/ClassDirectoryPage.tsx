@@ -653,6 +653,7 @@ export const ClassDirectoryPage: React.FC = () => {
         </div>
 
         {/* Subjects Organized by Categories */}
+        <div key={`${activeClass.classId}-${subjectFilter}`} className="tab-panel-enter">
         {filteredSubjects.length === 0 ? (
           <div className="glass-surface mt-6 rounded-3xl p-8 text-center text-sm text-[#64748B] dark:text-slate-400">
             {language === 'bn' ? 'কোনো বিষয় পাওয়া যায়নি।' : 'No subjects matched your filter.'}
@@ -682,6 +683,7 @@ export const ClassDirectoryPage: React.FC = () => {
             {filteredSubjects.map((subj, idx) => renderSubjectCard(subj, idx))}
           </div>
         )}
+        </div>
       </div>
     );
   }
@@ -699,7 +701,7 @@ export const ClassDirectoryPage: React.FC = () => {
   const sectionLessons = activeSection?.lessons || [];
 
   return (
-    <div className="mx-auto max-w-[1280px] px-4 py-6 pb-16 sm:px-6 lg:px-8">
+    <div key={activeSubject.subjectId} className="tab-panel-enter mx-auto max-w-[1280px] px-4 py-6 pb-16 sm:px-6 lg:px-8">
       {/* Top Subject Header + Track Filter */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div className="flex items-center gap-3.5">
@@ -800,7 +802,7 @@ export const ClassDirectoryPage: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div key={trackFilter} className="tab-panel-enter mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {sectionBuckets.map((sec, idx) => {
               const isSelected = activeSection?.key === sec.key;
               const isBookmarked =
@@ -923,8 +925,10 @@ export const ClassDirectoryPage: React.FC = () => {
                   const isBookmarked = bookmarks.some(
                     (b) => b.itemId === les.lessonId && b.itemType === 'lesson'
                   );
-                  const quizCount =
-                    quizzes.find((q) => q.lessonId === les.lessonId)?.questions?.length || 0;
+                  const matchedQuiz = quizzes.find(
+                    (q) => q.lessonId === les.lessonId && !q.quizId.startsWith('quiz_ai_')
+                  );
+                  const quizCount = matchedQuiz?.questions?.length || 0;
                   const pdfCount = resources.filter((r) => r.lessonId === les.lessonId).length;
                   const isOfflineReady = Boolean(savedOfflineMap[les.lessonId]);
 

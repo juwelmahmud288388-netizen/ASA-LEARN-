@@ -122,11 +122,11 @@ export const StudentProfileModal: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="student-profile-modal-title"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#070E24]/70 p-0 sm:items-center sm:p-4"
+      className="modal-backdrop-enter fixed inset-0 z-50 flex items-end justify-center bg-[#070E24]/70 p-0 sm:items-center sm:p-4"
       onClick={closeStudentModal}
     >
       <div
-        className="glass-surface relative max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 pb-safe shadow-2xl sm:rounded-3xl sm:p-7"
+        className="modal-panel-enter glass-surface relative max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 pb-safe shadow-2xl sm:rounded-3xl sm:p-7"
         onClick={(e) => e.stopPropagation()}
       >
         <button
@@ -197,7 +197,7 @@ export const StudentProfileModal: React.FC = () => {
         )}
 
         {tab === 'create' ? (
-          <form onSubmit={handleCreate} className="mt-4 space-y-3.5">
+          <form key="modal-tab-create" onSubmit={handleCreate} className="tab-panel-enter mt-4 space-y-3.5">
             <div>
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                 {t(language, 'fullName')}
@@ -309,7 +309,7 @@ export const StudentProfileModal: React.FC = () => {
             </button>
           </form>
         ) : (
-          <form onSubmit={handleUnlock} className="mt-4 space-y-4">
+          <form key="modal-tab-unlock" onSubmit={handleUnlock} className="tab-panel-enter mt-4 space-y-4">
             <div>
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                 {t(language, 'mobileOrStudentId')}

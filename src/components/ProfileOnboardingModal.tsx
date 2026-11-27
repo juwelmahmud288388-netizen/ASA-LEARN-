@@ -126,9 +126,9 @@ export const ProfileOnboardingModal: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="onboarding-modal-title"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#070E24]/70 p-0 sm:items-center sm:p-4"
+      className="modal-backdrop-enter fixed inset-0 z-50 flex items-end justify-center bg-[#070E24]/70 p-0 sm:items-center sm:p-4"
     >
-      <div className="relative max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-[#172554]/12 bg-white p-5 pb-8 pb-safe shadow-2xl dark:border-[#BFE8FF]/15 dark:bg-[#0F1736] sm:rounded-3xl sm:p-7">
+      <div className="modal-panel-enter relative max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-[#172554]/12 bg-white p-5 pb-8 pb-safe shadow-2xl dark:border-[#BFE8FF]/15 dark:bg-[#0F1736] sm:rounded-3xl sm:p-7">
         {/* Top Utility Row: Language Switch + Optional Dismiss */}
         <div className="flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-1 rounded-xl border border-[#172554]/10 bg-[#F5F9FF] p-1 dark:border-white/10 dark:bg-[#0A1128]">

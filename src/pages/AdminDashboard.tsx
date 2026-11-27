@@ -47,7 +47,6 @@ import {
   localClearAllDemos,
   localCreateStudentProfile,
   localDeleteContentItem,
-  localGenerateLessonPractice,
   localListAdmins,
   localRemoveAdmin,
   localSaveContentItem,
@@ -77,16 +76,6 @@ type CurriculumEntity = 'subject' | 'class' | 'chapter' | 'announcement' | 'cate
 interface AdminStudentRow extends UserProfile {
   completedLessonsCount?: number;
   quizAttemptsCount?: number;
-}
-
-interface AiQuestionDraft {
-  question: string;
-  questionBn?: string;
-  options: string[];
-  optionsBn?: string[];
-  correctIndex: number;
-  explanation: string;
-  explanationBn?: string;
 }
 
 const CHART_COLORS = ['#172554', '#263B91', '#0284C7', '#0EA5E9', '#38BDF8', '#6366F1', '#14B8A6'];
@@ -191,7 +180,6 @@ export const AdminDashboard: React.FC = () => {
   const [showOptionalLessonFields, setShowOptionalLessonFields] = useState(false);
   const [vidAiTopic, setVidAiTopic] = useState('');
   const [vidAiBusy, setVidAiBusy] = useState(false);
-  const [vidAiQuestions, setVidAiQuestions] = useState<AiQuestionDraft[]>([]);
   const [vidTitle, setVidTitle] = useState('');
   const [vidTitleBn, setVidTitleBn] = useState('');
   const [vidUrl, setVidUrl] = useState('');
@@ -707,7 +695,6 @@ export const AdminDashboard: React.FC = () => {
     setVidDuration(15);
     setVidStatus('published');
     setVidAiTopic('');
-    setVidAiQuestions([]);
     setNewChapterTitle('');
     setNewChapterTitleBn('');
     setIsAddingNewChapter(false);
@@ -785,7 +772,7 @@ export const AdminDashboard: React.FC = () => {
       const existingLesson = editingLessonId ? lessons.find((l) => l.lessonId === editingLessonId) : undefined;
       const finalTitle = vidTitle.trim();
 
-      const savedRes = await saveContentItem('lessons', 'lessonId', {
+      await saveContentItem('lessons', 'lessonId', {
         lessonId,
         classId: vidClassId,
         subjectId: vidSubjectId,
@@ -807,23 +794,6 @@ export const AdminDashboard: React.FC = () => {
         status: vidStatus || 'published',
       });
 
-      if (!editingLessonId && vidAiQuestions.length > 0) {
-        const quizId = createClientId('quiz');
-        await saveContentItem('quizzes', 'quizId', {
-          quizId,
-          lessonId,
-          title: `${finalTitle} Quiz`,
-          status: 'published',
-          questions: vidAiQuestions.map((q, idx) => ({
-            id: createClientId(`q${idx + 1}`),
-            ...q,
-          })),
-        });
-      } else if (!editingLessonId && savedRes?.generatedQuiz?.quizId) {
-        await syncItemToFirestore('quizzes', String(savedRes.generatedQuiz.quizId), savedRes.generatedQuiz);
-        await refreshCurriculum();
-      }
-
       const wasEdit = Boolean(editingLessonId);
       resetLessonForm();
       if (targetChapterId !== 'general') {
@@ -837,13 +807,9 @@ export const AdminDashboard: React.FC = () => {
           ? language === 'bn'
             ? 'লেসন সফলভাবে আপডেট হয়েছে!'
             : 'Lesson updated live!'
-          : savedRes?.generatedQuiz
-            ? language === 'bn'
-              ? 'ক্লাস পাবলিশ হয়েছে এবং AI MCQ ও সৃজনশীল প্রশ্ন তৈরি করেছে!'
-              : 'Class published live + Gemini AI auto-generated MCQs & CQs!'
-            : language === 'bn'
-              ? 'ক্লাস / লেসন সফলভাবে আপলোড হয়েছে!'
-              : 'Class lesson published live!'
+          : language === 'bn'
+            ? 'ক্লাস / লেসন সফলভাবে আপলোড হয়েছে!'
+            : 'Class lesson published live!'
       );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not save lesson.');
@@ -870,7 +836,6 @@ export const AdminDashboard: React.FC = () => {
           descriptionBn?: string;
           difficulty?: DifficultyLevel;
           durationMinutes?: number;
-          questions?: AiQuestionDraft[];
         };
         error?: string;
       }>('/api/admin/ai/autofill-lesson', {
@@ -894,23 +859,21 @@ export const AdminDashboard: React.FC = () => {
           setVidDifficulty(gen.difficulty);
         }
         if (gen.durationMinutes) setVidDuration(Number(gen.durationMinutes) || 15);
-        if (Array.isArray(gen.questions)) {
-          setVidAiQuestions(gen.questions);
-        }
-        notify(language === 'bn' ? 'AI লেসন ও কুইজ পূরণ করেছে — এখন Upload চাপুন!' : 'AI auto-filled lesson & quiz!');
+        notify(
+          language === 'bn'
+            ? 'AI লেসনের শিরোনাম ও বিবরণ পূরণ করেছে — এখন Upload চাপুন!'
+            : 'AI auto-filled lesson title & description!'
+        );
       } else if (shouldFallbackToLocal(res)) {
-        const practice = localGenerateLessonPractice({
-          lessonId: editingLessonId || 'draft',
-          title: promptIdea,
-          classId: clsObj?.title || vidClassId,
-          subjectId: subjObj?.title || vidSubjectId,
-        });
         setVidTitle(promptIdea);
         setVidTitleBn(promptIdea);
         setVidDesc(`Structured NCTB walkthrough covering core concepts and solved examples for ${promptIdea}.`);
         setVidDescBn(`${promptIdea} পাঠের মূল ধারণা, সূত্র ও উদাহরণের সহজ আলোচনা।`);
-        setVidAiQuestions(practice.quiz.questions);
-        notify(language === 'bn' ? 'অফলাইন টেমপ্লেট ও প্রশ্ন পূরণ হয়েছে!' : 'Auto-filled lesson & practice quiz!');
+        notify(
+          language === 'bn'
+            ? 'টেমপ্লেট শিরোনাম ও বিবরণ পূরণ হয়েছে!'
+            : 'Auto-filled lesson title & description!'
+        );
       } else {
         throw new Error(res.errorMessage || 'AI Auto-Fill failed');
       }
@@ -1144,7 +1107,6 @@ export const AdminDashboard: React.FC = () => {
         chapter?: Record<string, unknown> & { chapterId?: string };
         topic?: Record<string, unknown> & { topicId?: string };
         lesson?: Record<string, unknown> & { lessonId?: string; title?: string; titleBn?: string };
-        quiz?: Record<string, unknown> & { quizId?: string };
         error?: string;
       }>(
         '/api/admin/ai/generate-module',
@@ -1172,9 +1134,6 @@ export const AdminDashboard: React.FC = () => {
         if (res.data.lesson?.lessonId) {
           await syncItemToFirestore('lessons', String(res.data.lesson.lessonId), res.data.lesson);
         }
-        if (res.data.quiz?.quizId) {
-          await syncItemToFirestore('quizzes', String(res.data.quiz.quizId), res.data.quiz);
-        }
       } else if (shouldFallbackToLocal(res)) {
         const lessonId = createClientId('les');
         const newLesson = {
@@ -1187,8 +1146,8 @@ export const AdminDashboard: React.FC = () => {
           title: aiModulePrompt.trim(),
           titleBn: aiModulePrompt.trim(),
           youtubeUrl: '',
-          description: `Complete NCTB module covering ${aiModulePrompt.trim()} with structured MCQs & CQ practice.`,
-          descriptionBn: `${aiModulePrompt.trim()} — পূর্ণাঙ্গ এনসিটিবি পাঠ ও অনুশীলনী।`,
+          description: `Structured NCTB lesson overview covering ${aiModulePrompt.trim()}.`,
+          descriptionBn: `${aiModulePrompt.trim()} — পূর্ণাঙ্গ এনসিটিবি পাঠ ও সারসংক্ষেপ।`,
           objectives: [],
           difficulty: 'intermediate',
           durationMinutes: 20,
@@ -1197,16 +1156,7 @@ export const AdminDashboard: React.FC = () => {
           status: 'published',
         };
         localSaveContentItem('lessons', 'lessonId', newLesson);
-        const generatedPractice = localGenerateLessonPractice({
-          lessonId,
-          title: aiModulePrompt.trim(),
-          classId: aiModuleClassId,
-          subjectId: aiModuleSubjectId,
-        });
         await syncItemToFirestore('lessons', lessonId, newLesson);
-        if (generatedPractice?.quiz?.quizId) {
-          await syncItemToFirestore('quizzes', generatedPractice.quiz.quizId, generatedPractice.quiz as unknown as Record<string, unknown>);
-        }
       } else {
         throw new Error(res.errorMessage || 'AI Module generation failed.');
       }
@@ -1216,8 +1166,8 @@ export const AdminDashboard: React.FC = () => {
       setAiModulePrompt('');
       notify(
         language === 'bn'
-          ? `AI মডিউল তৈরি হয়েছে: ${titleLabel}`
-          : `AI created Lesson + Quiz: ${titleLabel}`
+          ? `AI অধ্যায় ও পাঠ তৈরি হয়েছে: ${titleLabel}`
+          : `AI created Chapter & Lesson draft: ${titleLabel}`
       );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'AI Module Builder failed.');
@@ -1836,7 +1786,7 @@ export const AdminDashboard: React.FC = () => {
 
           {/* TAB 1: OVERVIEW & QUICK ACTIONS */}
           {tab === 'overview' && (
-            <div className="space-y-6">
+            <div key="tab-overview" className="tab-panel-enter space-y-6">
               <div className="glass-surface flex flex-wrap items-center justify-between gap-3 rounded-3xl px-5 py-4">
                 <div>
                   <h2 className="font-display text-lg font-bold text-[#172033] dark:text-white">
@@ -2232,7 +2182,7 @@ export const AdminDashboard: React.FC = () => {
 
           {/* TAB 2: LESSONS (ADD / EDIT / DELETE) + STUDY PDF RESOURCES */}
           {tab === 'videos' && (
-            <div className="space-y-6">
+            <div key="tab-videos" className="tab-panel-enter space-y-6">
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
                 {/* Left 7 Cols: Upload OR Edit Lesson */}
                 <form onSubmit={handleSaveLesson} className="glass-surface space-y-5 rounded-3xl p-6 lg:col-span-7">
@@ -2251,8 +2201,8 @@ export const AdminDashboard: React.FC = () => {
                         {editingLessonId
                           ? 'Update any details below and click Save Changes.'
                           : language === 'bn'
-                            ? 'পাবলিশ করলেই সাথে সাথে AI স্বয়ংক্রিয় MCQ ও সৃজনশীল প্রশ্ন তৈরি করবে'
-                            : 'AI automatically creates MCQs & Creative Questions when publishing a new lesson.'}
+                            ? 'নতুন ক্লাস প্রকাশ করতে শ্রেণি, বিষয় ও পাঠের বিবরণ যুক্ত করুন।'
+                            : 'Select class, subject, and details to publish a new lesson.'}
                       </p>
                     </div>
                     {editingLessonId && (
@@ -3073,8 +3023,8 @@ export const AdminDashboard: React.FC = () => {
 
           {/* TAB 3: CLASSES, COMPULSORY/OPTIONAL SUBJECTS, CHAPTERS, NOTICES & QUIZZES */}
           {tab === 'curriculum' && (
-            <div className="space-y-6">
-              {/* AI One-Click Module Builder */}
+            <div key="tab-curriculum" className="tab-panel-enter space-y-6">
+              {/* AI One-Click Metadata Builder (Titles & Descriptions Only) */}
               <form
                 onSubmit={handleAiGenerateModule}
                 className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#172554] via-[#263B91] to-[#0284C7] p-6 text-white shadow-lg"
@@ -3082,7 +3032,7 @@ export const AdminDashboard: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <Wand2 className="h-5 w-5 text-[#BFE8FF]" />
                   <h2 className="font-display text-lg font-bold">
-                    {language === 'bn' ? 'AI দিয়ে ১-ক্লিকে অধ্যায় ও কুইজ তৈরি করুন' : 'AI One-Click Curriculum Builder'}
+                    {language === 'bn' ? 'AI দিয়ে ১-ক্লিকে অধ্যায় ও পাঠ তৈরি করুন' : 'AI One-Click Chapter & Lesson Builder'}
                   </h2>
                 </div>
                 <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
@@ -3125,7 +3075,7 @@ export const AdminDashboard: React.FC = () => {
                   className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#BFE8FF] px-5 py-2.5 text-xs font-bold text-[#172554] transition hover:bg-white disabled:opacity-50"
                 >
                   <Sparkles className="h-4 w-4" />
-                  <span>{aiModuleBusy ? 'Generating with Gemini...' : 'Generate Complete Lesson & Quiz'}</span>
+                  <span>{aiModuleBusy ? 'Generating with Gemini...' : 'Generate Chapter & Lesson Draft'}</span>
                 </button>
               </form>
 
@@ -3587,7 +3537,7 @@ export const AdminDashboard: React.FC = () => {
 
           {/* TAB 4: SECURITY & PASSWORD + GRANT / REVOKE ADMIN ACCESS (NO GMAIL) */}
           {tab === 'admins' && (
-            <div className="space-y-6">
+            <div key="tab-admins" className="tab-panel-enter space-y-6">
               {/* Shared Admin Password Change */}
               <form onSubmit={handleChangeAdminPasswordSubmit} className="glass-surface space-y-4 rounded-3xl p-6">
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#172554]/10 pb-4 dark:border-white/10">
@@ -3906,7 +3856,7 @@ export const AdminDashboard: React.FC = () => {
 
           {/* TAB 5: PASSWORD-ONLY STUDENTS */}
           {tab === 'students' && (
-            <div className="space-y-6">
+            <div key="tab-students" className="tab-panel-enter space-y-6">
               <form onSubmit={handleCreateStudentByAdmin} className="glass-surface space-y-4 rounded-3xl p-6">
                 <div>
                   <h2 className="font-display text-lg font-bold text-[#172033] dark:text-white">
@@ -4090,7 +4040,7 @@ export const AdminDashboard: React.FC = () => {
 
           {/* TAB 6: CONTACTS MANAGER & FULL WEBSITE CUSTOMIZATION */}
           {tab === 'customize' && (
-            <div className="space-y-6">
+            <div key="tab-customize" className="tab-panel-enter space-y-6">
               {/* Dedicated Bottom Footer Contacts Manager (Add / Edit / Delete) */}
               <div className="glass-surface space-y-4 rounded-3xl p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
