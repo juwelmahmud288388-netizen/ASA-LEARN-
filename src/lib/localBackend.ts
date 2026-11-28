@@ -71,6 +71,13 @@ async function sha256Hex(input: string): Promise<string> {
   return `fnv_${(h >>> 0).toString(16)}`;
 }
 
+export function normalizeStudentName(name: string): string {
+  return String(name || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
 function readJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -141,6 +148,14 @@ export async function localMirrorStudentState(
 ): Promise<void> {
   if (!payload.profile?.uid) return;
   const map = loadStudentsMap();
+  const targetNameKey = normalizeStudentName(payload.profile.fullName);
+  if (targetNameKey) {
+    for (const [uidKey, entry] of Object.entries(map)) {
+      if (uidKey !== payload.profile.uid && normalizeStudentName(entry.profile?.fullName || '') === targetNameKey) {
+        delete map[uidKey];
+      }
+    }
+  }
   const existing = map[payload.profile.uid];
   const passcodeKey = rawPassword
     ? await sha256Hex(rawPassword)
@@ -168,18 +183,21 @@ export async function localCreateStudentProfile(payload: {
   preferredLanguage: Language;
   password: string;
 }) {
-  const cleanName = payload.fullName.trim();
+  const cleanName = payload.fullName.trim().replace(/\s+/g, ' ');
   const cleanPass = payload.password.trim();
-  if (!cleanName || cleanPass.length < 4) {
-    throw new Error('Name and a password (min 4 characters) are required.');
+  if (cleanName.length < 2 || cleanPass.length < 4) {
+    throw new Error('Name (min 2 characters) and a password (min 4 characters) are required.');
   }
 
+  const nameKey = normalizeStudentName(cleanName);
   const passcodeKey = await sha256Hex(cleanPass);
   const map = loadStudentsMap();
-  const duplicate = Object.values(map).find((s) => s.passcodeKey === passcodeKey);
-  if (duplicate) {
+  const duplicateName = Object.values(map).find(
+    (s) => normalizeStudentName(s.profile?.fullName || '') === nameKey
+  );
+  if (duplicateName) {
     throw new Error(
-      'This passcode is already claimed. Switch to "Restore Profile" or pick a more unique passcode.'
+      'An account with this exact name already exists. Please log in instead with your Name and Password.'
     );
   }
 
@@ -201,6 +219,8 @@ export async function localCreateStudentProfile(payload: {
       dailyGoalMinutes: 45,
       createdAt: now,
       updatedAt: now,
+      lastLoginAt: now,
+      lastActiveAt: now,
     },
     progressList: [],
     bookmarks: [],
@@ -222,19 +242,27 @@ export async function localCreateStudentProfile(payload: {
   };
 }
 
-export async function localUnlockStudentProfile(password: string) {
+export async function localUnlockStudentProfile(fullName: string, password: string) {
+  const cleanName = fullName.trim().replace(/\s+/g, ' ');
   const cleanPass = password.trim();
-  if (!cleanPass) {
-    throw new Error('Please enter your personal password.');
+  if (!cleanName || !cleanPass) {
+    throw new Error('Please enter both your Name and Password.');
   }
+  const nameKey = normalizeStudentName(cleanName);
   const passcodeKey = await sha256Hex(cleanPass);
   const map = loadStudentsMap();
-  const match = Object.values(map).find((s) => s.passcodeKey === passcodeKey);
+  const match = Object.values(map).find(
+    (s) => normalizeStudentName(s.profile?.fullName || '') === nameKey
+  );
 
   if (!match) {
     throw new Error(
-      'No profile found for this password. Create a new profile first if this is a new device or passcode.'
+      'No student account found with this exact name. Please check your spelling or create a new account.'
     );
+  }
+
+  if (match.passcodeKey !== passcodeKey) {
+    throw new Error('Incorrect password for this student account.');
   }
 
   if (match.profile.accountStatus === 'banned') {
@@ -245,10 +273,25 @@ export async function localUnlockStudentProfile(password: string) {
     throw new Error('This student account has been suspended by an administrator.');
   }
 
-  match.profile.updatedAt = new Date().toISOString();
+  const now = new Date().toISOString();
+  match.profile.lastLoginAt = now;
+  match.profile.lastActiveAt = now;
+  match.profile.updatedAt = now;
   map[match.profile.uid] = match;
   saveStudentsMap(map);
   localStorage.setItem(ACTIVE_STUDENT_UID_KEY, match.profile.uid);
+
+  const overrides = loadContentOverrides();
+  overrides.activityLogs.unshift({
+    logId: createClientId('log'),
+    actorId: match.profile.uid,
+    actorName: match.profile.fullName,
+    action: 'STUDENT_LOGIN',
+    target: `${match.profile.studentId} (${match.profile.classId})`,
+    timestamp: now,
+  });
+  overrides.activityLogs = overrides.activityLogs.slice(0, 120);
+  saveContentOverrides(overrides);
 
   return {
     profile: match.profile,
@@ -296,14 +339,27 @@ export function localUpdateStudentProfile(
   const bundle = map[activeUid];
   if (!bundle || bundle.profile.accountStatus === 'banned') return null;
 
+  const cleanNextName = patch.fullName !== undefined ? patch.fullName.trim().replace(/\s+/g, ' ') : undefined;
+  if (cleanNextName && cleanNextName.length >= 2) {
+    const nextKey = normalizeStudentName(cleanNextName);
+    const dup = Object.values(map).find(
+      (s) => s.profile.uid !== activeUid && normalizeStudentName(s.profile.fullName) === nextKey
+    );
+    if (dup) {
+      throw new Error('Another student account already uses this exact name.');
+    }
+  }
+
+  const now = new Date().toISOString();
   bundle.profile = {
     ...bundle.profile,
-    ...(patch.fullName !== undefined ? { fullName: patch.fullName.trim() || bundle.profile.fullName } : {}),
+    ...(cleanNextName && cleanNextName.length >= 2 ? { fullName: cleanNextName.slice(0, 120) } : {}),
     ...(patch.classId !== undefined ? { classId: patch.classId } : {}),
     ...(patch.preferredLanguage !== undefined ? { preferredLanguage: patch.preferredLanguage } : {}),
     ...(patch.preferredTheme !== undefined ? { preferredTheme: patch.preferredTheme } : {}),
     ...(patch.dailyGoalMinutes !== undefined ? { dailyGoalMinutes: patch.dailyGoalMinutes } : {}),
-    updatedAt: new Date().toISOString(),
+    lastActiveAt: now,
+    updatedAt: now,
   };
   map[activeUid] = bundle;
   saveStudentsMap(map);
@@ -348,6 +404,7 @@ export function localRecordProgress(payload: {
     bundle.progressList.unshift(entry);
   }
 
+  bundle.profile.lastActiveAt = now;
   bundle.profile.updatedAt = now;
   map[activeUid] = bundle;
   saveStudentsMap(map);
@@ -374,6 +431,9 @@ export function localToggleBookmark(itemId: string, itemType: BookmarkItem['item
       createdAt: new Date().toISOString(),
     });
   }
+  const now = new Date().toISOString();
+  bundle.profile.lastActiveAt = now;
+  bundle.profile.updatedAt = now;
   map[activeUid] = bundle;
   saveStudentsMap(map);
   return bundle.bookmarks;
@@ -410,6 +470,8 @@ export function localSaveNote(note: {
   } else {
     bundle.notes.unshift(rec);
   }
+  bundle.profile.lastActiveAt = now;
+  bundle.profile.updatedAt = now;
   map[activeUid] = bundle;
   saveStudentsMap(map);
   return bundle.notes;
@@ -436,6 +498,7 @@ export function localRecordQuizAttempt(quizId: string, lessonId: string, score: 
   if (!bundle || bundle.profile.accountStatus === 'banned') return null;
 
   const numericScore = Number(score || 0);
+  const now = new Date().toISOString();
   bundle.quizAttempts.unshift({
     attemptId: createClientId('qa'),
     studentId: activeUid,
@@ -443,9 +506,10 @@ export function localRecordQuizAttempt(quizId: string, lessonId: string, score: 
     lessonId,
     score: numericScore,
     totalQuestions: Number(totalQuestions || 1),
-    completedAt: new Date().toISOString(),
+    completedAt: now,
   });
-  bundle.profile.updatedAt = new Date().toISOString();
+  bundle.profile.lastActiveAt = now;
+  bundle.profile.updatedAt = now;
   map[activeUid] = bundle;
   saveStudentsMap(map);
   return { profile: bundle.profile, quizAttempts: bundle.quizAttempts };
@@ -629,6 +693,10 @@ export function localAdminListStudents() {
       ...b.profile,
       completedLessonsCount: b.progressList.filter((pr) => pr.completed).length,
       quizAttemptsCount: b.quizAttempts.length,
+      progressList: b.progressList,
+      quizAttempts: b.quizAttempts,
+      notesCount: b.notes.length,
+      bookmarksCount: b.bookmarks.length,
     }))
     .sort((a, b) => Number(b.completedLessonsCount || 0) - Number(a.completedLessonsCount || 0) || a.fullName.localeCompare(b.fullName));
   const overrides = loadContentOverrides();

@@ -32,6 +32,7 @@ export const StudentProfileModal: React.FC = () => {
   } = useApp();
 
   const [tab, setTab] = useState<'create' | 'unlock'>(studentModalTab);
+  const [unlockName, setUnlockName] = useState('');
   const [unlockPass, setUnlockPass] = useState('');
   const [showUnlockPass, setShowUnlockPass] = useState(false);
 
@@ -44,6 +45,7 @@ export const StudentProfileModal: React.FC = () => {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [duplicateNameHit, setDuplicateNameHit] = useState(false);
 
   const isSeniorClass = classId === 'class-9' || classId === 'class-10';
 
@@ -54,6 +56,7 @@ export const StudentProfileModal: React.FC = () => {
       if (activeClassId) setClassId(activeClassId);
       setGroupId(preferredGroup || 'science');
       setError(null);
+      setDuplicateNameHit(false);
     }
   }, [studentModalOpen, studentModalTab, language, preferredGroup, activeClassId]);
 
@@ -61,9 +64,11 @@ export const StudentProfileModal: React.FC = () => {
 
   const handleSuccessRedirect = () => {
     closeStudentModal();
+    setUnlockName('');
     setUnlockPass('');
     setNewPass('');
     setFullName('');
+    setDuplicateNameHit(false);
     if (route === '/login' || route === '/register' || route === '/forgot-password' || route === '/') {
       navigate('/dashboard');
     }
@@ -72,17 +77,26 @@ export const StudentProfileModal: React.FC = () => {
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setDuplicateNameHit(false);
+    if (!unlockName.trim() || !unlockPass.trim()) {
+      setError(
+        language === 'bn'
+          ? 'অনুগ্রহ করে আপনার নাম এবং পাসওয়ার্ড উভয়ই লিখুন।'
+          : 'Please enter both your Name and Password.'
+      );
+      return;
+    }
     setLoading(true);
     try {
-      await unlockStudentProfile(unlockPass);
+      await unlockStudentProfile(unlockName, unlockPass);
       handleSuccessRedirect();
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
           : language === 'bn'
-            ? 'এই পাসওয়ার্ডে কোনো প্রোফাইল পাওয়া যায়নি।'
-            : 'No student profile found for this password.'
+            ? 'এই নাম ও পাসওয়ার্ডে কোনো প্রোফাইল পাওয়া যায়নি।'
+            : 'No student account found for this Name and Password.'
       );
     } finally {
       setLoading(false);
@@ -92,6 +106,15 @@ export const StudentProfileModal: React.FC = () => {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setDuplicateNameHit(false);
+    if (fullName.trim().length < 2) {
+      setError(
+        language === 'bn'
+          ? 'অনুগ্রহ করে কমপক্ষে ২ অক্ষরের পূর্ণ নাম লিখুন।'
+          : 'Please enter your full name (at least 2 characters).'
+      );
+      return;
+    }
     if (newPass.trim().length < 4) {
       setError(
         language === 'bn'
@@ -111,7 +134,16 @@ export const StudentProfileModal: React.FC = () => {
       });
       handleSuccessRedirect();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create student profile.');
+      const rawMsg = err instanceof Error ? err.message : 'Could not create student profile.';
+      const isDup = /already exists|ইতিমধ্যেই/i.test(rawMsg);
+      setDuplicateNameHit(isDup);
+      setError(
+        isDup
+          ? language === 'bn'
+            ? 'এই নামে ইতিমধ্যেই একটি অ্যাকাউন্ট রয়েছে। অনুগ্রহ করে আপনার নাম ও পাসওয়ার্ড দিয়ে লগইন করুন।'
+            : rawMsg
+          : rawMsg
+      );
     } finally {
       setLoading(false);
     }
@@ -164,6 +196,7 @@ export const StudentProfileModal: React.FC = () => {
             onClick={() => {
               setTab('create');
               setError(null);
+              setDuplicateNameHit(false);
             }}
             className={`rounded-xl py-2 text-xs font-semibold transition ${
               tab === 'create'
@@ -178,6 +211,7 @@ export const StudentProfileModal: React.FC = () => {
             onClick={() => {
               setTab('unlock');
               setError(null);
+              setDuplicateNameHit(false);
             }}
             className={`rounded-xl py-2 text-xs font-semibold transition ${
               tab === 'unlock'
@@ -192,7 +226,25 @@ export const StudentProfileModal: React.FC = () => {
         {error && (
           <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-200">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            <div className="flex-1 space-y-1.5">
+              <span>{error}</span>
+              {duplicateNameHit && tab === 'create' && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnlockName(fullName.trim());
+                      setTab('unlock');
+                      setError(null);
+                      setDuplicateNameHit(false);
+                    }}
+                    className="font-bold underline hover:opacity-80"
+                  >
+                    {language === 'bn' ? 'লগইন ট্যাবে যান →' : 'Log in with this Name instead →'}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -312,14 +364,28 @@ export const StudentProfileModal: React.FC = () => {
           <form key="modal-tab-unlock" onSubmit={handleUnlock} className="tab-panel-enter mt-4 space-y-4">
             <div>
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
-                {t(language, 'mobileOrStudentId')}
+                {t(language, 'fullName')}
+              </label>
+              <input
+                type="text"
+                required
+                autoFocus
+                value={unlockName}
+                onChange={(e) => setUnlockName(e.target.value)}
+                placeholder={language === 'bn' ? 'যেমন: তাসনিম রহমান' : 'e.g. Tasnim Rahman'}
+                className="mt-1.5 w-full rounded-xl border border-[#172554]/15 bg-white/95 px-3.5 py-2.5 text-base sm:text-sm text-[#172033] focus:outline-none dark:border-white/15 dark:bg-slate-900/85 dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
+                {t(language, 'password')}
               </label>
               <div className="mt-1.5 flex items-center rounded-xl border border-[#172554]/15 bg-white/95 px-3.5 py-2.5 dark:border-white/15 dark:bg-slate-900/85">
                 <KeyRound className="mr-2.5 h-4 w-4 text-[#64748B]" />
                 <input
                   type={showUnlockPass ? 'text' : 'password'}
                   required
-                  autoFocus
                   value={unlockPass}
                   onChange={(e) => setUnlockPass(e.target.value)}
                   placeholder={language === 'bn' ? 'আপনার আগের পাসওয়ার্ড দিন' : 'Enter your saved password'}
@@ -331,8 +397,8 @@ export const StudentProfileModal: React.FC = () => {
               </div>
               <p className="mt-1.5 text-[11px] text-[#64748B] dark:text-slate-400">
                 {language === 'bn'
-                  ? 'আগের পাসওয়ার্ড দিলে আপনার সংরক্ষিত পাঠ, বুকমার্ক ও নোট ফিরে আসবে।'
-                  : 'Enter your personal passcode to restore your completed lessons, bookmarks, and notes.'}
+                  ? 'আপনার সঠিক নাম ও পাসওয়ার্ড দিলে আগের অ্যাকাউন্ট, শ্রেণি ও সংরক্ষিত পাঠ ফিরে আসবে।'
+                  : 'Enter your exact Name and Password to restore your original account, selected class, and saved progress.'}
               </p>
             </div>
 

@@ -75,6 +75,35 @@ export function formatTimestamp(ts: unknown, lang: 'bn' | 'en' = 'en'): string {
   });
 }
 
+export function formatDateTime(ts: unknown, lang: 'bn' | 'en' = 'en'): string {
+  if (!ts) return '';
+  let date: Date | null = null;
+  if (ts instanceof Date) {
+    date = ts;
+  } else if (typeof ts === 'string' || typeof ts === 'number') {
+    date = new Date(ts);
+  } else if (
+    typeof ts === 'object' &&
+    ts !== null &&
+    'toDate' in ts &&
+    typeof (ts as { toDate: () => Date }).toDate === 'function'
+  ) {
+    date = (ts as { toDate: () => Date }).toDate();
+  } else if (typeof ts === 'object' && ts !== null && '_seconds' in ts) {
+    date = new Date((ts as { _seconds: number })._seconds * 1000);
+  } else if (typeof ts === 'object' && ts !== null && 'seconds' in ts) {
+    date = new Date((ts as { seconds: number }).seconds * 1000);
+  }
+  if (!date || Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export const BRAND_LOGO_PATH = '/assets/aistudio/WhatsApp_Image_2026-11-14_at_8.27.31_PM-removebg-preview_2ccf5230.png';
 
 export function getLogoContrastClass(logoUrl?: string): string {

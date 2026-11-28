@@ -48,11 +48,14 @@ export interface UserProfile {
   preferredTheme?: ThemeMode;
   role: UserRole;
   accountStatus: AccountStatus;
+  bannedAt?: string;
   dailyGoalMinutes?: number;
   phoneNumber?: string;
   email?: string;
   createdAt: unknown;
   updatedAt: unknown;
+  lastLoginAt?: unknown;
+  lastActiveAt?: unknown;
 }
 
 export interface ClassItem {

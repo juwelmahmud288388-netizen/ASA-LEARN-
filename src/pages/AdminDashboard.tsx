@@ -7,17 +7,20 @@ import {
   BarChart3,
   Bell,
   BookOpen,
+  Calendar,
   Check,
   CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Cloud,
   Download,
   Eye,
   EyeOff,
   FileText,
   FolderPlus,
+  History,
   Image,
   KeyRound,
   Lock,
@@ -61,7 +64,7 @@ import {
   localToggleAdminActive,
 } from '../lib/localBackend';
 import { safeJsonFetch, shouldFallbackToLocal } from '../lib/safeFetch';
-import { BRAND_LOGO_PATH, createClientId, extractYouTubeId, formatTimestamp, getLogoContrastClass } from '../lib/utils';
+import { BRAND_LOGO_PATH, createClientId, extractYouTubeId, formatDateTime, formatTimestamp, getLogoContrastClass } from '../lib/utils';
 import { getAdminAuthHeaders, useApp } from '../context/AppContext';
 import type {
   ActivityLog,
@@ -73,7 +76,9 @@ import type {
   LessonItem,
   NoticeLevel,
   PublishStatus,
+  QuizAttempt,
   ResourceItem,
+  StudentProgress,
   StudentSignupNotification,
   SubjectGroup,
   UserProfile,
@@ -86,6 +91,10 @@ interface AdminStudentRow extends UserProfile {
   completedLessonsCount?: number;
   quizAttemptsCount?: number;
   bannedAt?: string;
+  progressList?: StudentProgress[];
+  quizAttempts?: QuizAttempt[];
+  notesCount?: number;
+  bookmarksCount?: number;
 }
 
 const CHART_COLORS = ['#172554', '#263B91', '#0284C7', '#0EA5E9', '#38BDF8', '#6366F1', '#14B8A6'];
@@ -161,12 +170,14 @@ export const AdminDashboard: React.FC = () => {
   const [confirmKickUid, setConfirmKickUid] = useState<string | null>(null);
   const [removingStudentUid, setRemovingStudentUid] = useState<string | null>(null);
 
-  // Separate Student Management section (Notifications + Ban/Unban)
+  // Separate Student Management section (Notifications + Ban/Unban + Full User Details)
   const [studentNotifications, setStudentNotifications] = useState<StudentSignupNotification[]>([]);
   const [mgmtSearch, setMgmtSearch] = useState('');
   const [mgmtClassFilter, setMgmtClassFilter] = useState('all');
   const [mgmtStatusFilter, setMgmtStatusFilter] = useState<'all' | 'active' | 'banned' | 'suspended'>('all');
   const [banBusyUid, setBanBusyUid] = useState<string | null>(null);
+  const [selectedMgmtStudent, setSelectedMgmtStudent] = useState<AdminStudentRow | null>(null);
+  const [selectedMgmtDetailsLoading, setSelectedMgmtDetailsLoading] = useState(false);
 
   // Curriculum creation & editing
   const [entityType, setEntityType] = useState<CurriculumEntity>('subject');
@@ -363,12 +374,47 @@ export const AdminDashboard: React.FC = () => {
 
       if (hasFirestoreAdminAuth) {
         try {
+          const toIsoSafe = (val: unknown): string => {
+            if (!val) return '';
+            if (typeof val === 'string') return val;
+            if (typeof val === 'number') return new Date(val).toISOString();
+            if (typeof val === 'object' && val !== null) {
+              const obj = val as { toDate?: () => Date; seconds?: number; _seconds?: number };
+              if (typeof obj.toDate === 'function') return obj.toDate().toISOString();
+              const sec = obj.seconds ?? obj._seconds;
+              if (typeof sec === 'number') return new Date(sec * 1000).toISOString();
+            }
+            return '';
+          };
           const snap = await getDocs(query(collection(db, 'users'), where('role', '==', 'student')));
           const byUid = new Map(mergedStudents.map((s) => [s.uid, s]));
           snap.forEach((docSnap) => {
             const d = docSnap.data() as Record<string, unknown>;
             const uid = String(d.uid || docSnap.id);
-            if (!uid || byUid.has(uid)) return;
+            if (!uid) return;
+            const fsStatus =
+              d.accountStatus === 'banned'
+                ? 'banned'
+                : d.accountStatus === 'suspended'
+                  ? 'suspended'
+                  : 'active';
+            const fsCreated = toIsoSafe(d.createdAt);
+            const fsUpdated = toIsoSafe(d.updatedAt);
+            const fsLastLogin = toIsoSafe(d.lastLoginAt);
+            const fsLastActive = toIsoSafe(d.lastActiveAt);
+            const existing = byUid.get(uid);
+            if (existing) {
+              byUid.set(uid, {
+                ...existing,
+                accountStatus: existing.accountStatus === 'banned' || fsStatus === 'banned' ? 'banned' : fsStatus,
+                ...(d.bannedAt ? { bannedAt: toIsoSafe(d.bannedAt) } : {}),
+                createdAt: existing.createdAt || fsCreated,
+                updatedAt: existing.updatedAt || fsUpdated,
+                lastLoginAt: existing.lastLoginAt || fsLastLogin || undefined,
+                lastActiveAt: existing.lastActiveAt || fsLastActive || undefined,
+              });
+              return;
+            }
             byUid.set(uid, {
               uid,
               studentId: String(d.studentId || uid),
@@ -376,18 +422,15 @@ export const AdminDashboard: React.FC = () => {
               classId: String(d.classId || 'class-9'),
               preferredLanguage: d.preferredLanguage === 'en' ? 'en' : 'bn',
               role: 'student',
-              accountStatus:
-                d.accountStatus === 'banned'
-                  ? 'banned'
-                  : d.accountStatus === 'suspended'
-                    ? 'suspended'
-                    : 'active',
-              ...(d.bannedAt ? { bannedAt: String(d.bannedAt) } : {}),
+              accountStatus: fsStatus,
+              ...(d.bannedAt ? { bannedAt: toIsoSafe(d.bannedAt) } : {}),
               dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
               completedLessonsCount: 0,
               quizAttemptsCount: 0,
-              createdAt: String(d.createdAt || ''),
-              updatedAt: String(d.updatedAt || ''),
+              createdAt: fsCreated,
+              updatedAt: fsUpdated,
+              ...(fsLastLogin ? { lastLoginAt: fsLastLogin } : {}),
+              ...(fsLastActive ? { lastActiveAt: fsLastActive } : {}),
             });
           });
           mergedStudents = Array.from(byUid.values()).sort(
@@ -398,6 +441,9 @@ export const AdminDashboard: React.FC = () => {
         }
       }
       setStudents(mergedStudents);
+      setSelectedMgmtStudent((prev) =>
+        prev ? mergedStudents.find((item) => item.uid === prev.uid) || prev : null
+      );
 
       if (adminsRes.ok && adminsRes.data && Array.isArray(adminsRes.data.admins)) {
         setAdminAccounts(adminsRes.data.admins);
@@ -1607,7 +1653,24 @@ export const AdminDashboard: React.FC = () => {
       }
 
       setStudents((prev) =>
-        prev.map((item) => (item.uid === stu.uid ? { ...item, accountStatus: targetStatus } : item))
+        prev.map((item) =>
+          item.uid === stu.uid
+            ? {
+                ...item,
+                accountStatus: targetStatus,
+                ...(ban ? { bannedAt: new Date().toISOString() } : { bannedAt: undefined }),
+              }
+            : item
+        )
+      );
+      setSelectedMgmtStudent((prev) =>
+        prev && prev.uid === stu.uid
+          ? {
+              ...prev,
+              accountStatus: targetStatus,
+              ...(ban ? { bannedAt: new Date().toISOString() } : { bannedAt: undefined }),
+            }
+          : prev
       );
       notify(
         ban
@@ -1623,6 +1686,90 @@ export const AdminDashboard: React.FC = () => {
       notify(err instanceof Error ? err.message : 'Could not update student ban status.');
     } finally {
       setBanBusyUid(null);
+    }
+  };
+
+  const handleOpenMgmtStudentDetails = async (stu: AdminStudentRow) => {
+    setSelectedMgmtStudent(stu);
+    if (!hasFirestoreAdminAuth) return;
+    setSelectedMgmtDetailsLoading(true);
+    try {
+      const toIsoSafe = (val: unknown): string => {
+        if (!val) return '';
+        if (typeof val === 'string') return val;
+        if (typeof val === 'number') return new Date(val).toISOString();
+        if (typeof val === 'object' && val !== null) {
+          const obj = val as { toDate?: () => Date; seconds?: number; _seconds?: number };
+          if (typeof obj.toDate === 'function') return obj.toDate().toISOString();
+          const sec = obj.seconds ?? obj._seconds;
+          if (typeof sec === 'number') return new Date(sec * 1000).toISOString();
+        }
+        return '';
+      };
+      const [progSnap, quizSnap] = await Promise.all([
+        getDocs(query(collection(db, 'studentProgress'), where('studentId', '==', stu.uid))).catch(() => null),
+        getDocs(query(collection(db, 'quizAttempts'), where('studentId', '==', stu.uid))).catch(() => null),
+      ]);
+      const progMap = new Map<string, StudentProgress>();
+      (stu.progressList || []).forEach((p) => {
+        if (p?.lessonId) progMap.set(p.lessonId, p);
+      });
+      progSnap?.forEach((dSnap) => {
+        const pd = dSnap.data() as Record<string, unknown>;
+        const lessonId = String(pd.lessonId || '');
+        if (!lessonId) return;
+        progMap.set(lessonId, {
+          progressId: String(pd.progressId || dSnap.id),
+          studentId: stu.uid,
+          lessonId,
+          classId: String(pd.classId || stu.classId),
+          subjectId: String(pd.subjectId || ''),
+          chapterId: String(pd.chapterId || ''),
+          completed: Boolean(pd.completed),
+          ...(pd.completedAt ? { completedAt: toIsoSafe(pd.completedAt) } : {}),
+          lastViewedAt: toIsoSafe(pd.lastViewedAt),
+        });
+      });
+
+      const quizMap = new Map<string, QuizAttempt>();
+      (stu.quizAttempts || []).forEach((q) => {
+        if (q?.attemptId) quizMap.set(q.attemptId, q);
+      });
+      quizSnap?.forEach((qSnap) => {
+        const qd = qSnap.data() as Record<string, unknown>;
+        const attemptId = String(qd.attemptId || qSnap.id);
+        quizMap.set(attemptId, {
+          attemptId,
+          studentId: stu.uid,
+          quizId: String(qd.quizId || ''),
+          lessonId: String(qd.lessonId || ''),
+          score: Number(qd.score || 0),
+          totalQuestions: Number(qd.totalQuestions || 1),
+          completedAt: toIsoSafe(qd.completedAt),
+        });
+      });
+
+      const mergedProg = Array.from(progMap.values()).sort(
+        (a, b) => new Date(String(b.lastViewedAt || 0)).getTime() - new Date(String(a.lastViewedAt || 0)).getTime()
+      );
+      const mergedQuizzes = Array.from(quizMap.values()).sort(
+        (a, b) => new Date(String(b.completedAt || 0)).getTime() - new Date(String(a.completedAt || 0)).getTime()
+      );
+
+      const enriched: AdminStudentRow = {
+        ...stu,
+        progressList: mergedProg,
+        quizAttempts: mergedQuizzes,
+        completedLessonsCount: Math.max(
+          Number(stu.completedLessonsCount || 0),
+          mergedProg.filter((p) => p.completed).length
+        ),
+        quizAttemptsCount: Math.max(Number(stu.quizAttemptsCount || 0), mergedQuizzes.length),
+      };
+      setSelectedMgmtStudent((prev) => (prev?.uid === stu.uid ? enriched : prev));
+      setStudents((prev) => prev.map((item) => (item.uid === stu.uid ? enriched : item)));
+    } finally {
+      setSelectedMgmtDetailsLoading(false);
     }
   };
 
@@ -4346,19 +4493,29 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
-              {/* All Registered Student Accounts & Ban / Unban Control */}
+              {/* All Registered Student Accounts, Total Count, Full Details & Ban / Unban Control */}
               <div className="glass-surface rounded-3xl p-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="font-display text-base font-bold text-[#172033] dark:text-white">
-                      {language === 'bn'
-                        ? `সকল নিবন্ধিত শিক্ষার্থী অ্যাকাউন্ট (${mgmtFilteredStudents.length})`
-                        : `All Registered Student Accounts (${mgmtFilteredStudents.length})`}
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-display text-base font-bold text-[#172033] dark:text-white">
+                        {language === 'bn'
+                          ? `সকল নিবন্ধিত শিক্ষার্থী (${students.length})`
+                          : `Total Registered Students: ${students.length}`}
+                      </h3>
+                      <span className="inline-flex items-center rounded-lg bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        {language === 'bn' ? 'সক্রিয়' : 'Active'}:{' '}
+                        {students.filter((st) => st.accountStatus === 'active').length}
+                      </span>
+                      <span className="inline-flex items-center rounded-lg bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-800 dark:bg-red-950/60 dark:text-red-300">
+                        {language === 'bn' ? 'ব্যানকৃত' : 'Banned'}:{' '}
+                        {students.filter((st) => st.accountStatus === 'banned').length}
+                      </span>
+                    </div>
                     <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-400">
                       {language === 'bn'
-                        ? 'যেকোনো শিক্ষার্থী অ্যাকাউন্ট ব্যান করলে তারা ওয়েবসাইটে প্রবেশ করতে পারবে না; আনব্যান করলে পুনরায় প্রবেশ করতে পারবে।'
-                        : 'Ban any student account to restrict site access, or unban to restore access.'}
+                        ? 'যেকোনো শিক্ষার্থীর ওপর ক্লিক করে সম্পূর্ণ বিবরণ, শেষ সক্রিয়তা ও ক্লাস হিস্টোরি দেখুন, অথবা সরাসরি ব্যান/আনব্যান করুন।'
+                        : 'Click any student row to view Full User Details, timestamps, and activity history, or ban/unban immediately.'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -4402,6 +4559,7 @@ export const AdminDashboard: React.FC = () => {
                         <th className="py-2 pr-3">Name</th>
                         <th className="py-2 pr-3">Class</th>
                         <th className="py-2 pr-3">Registered</th>
+                        <th className="py-2 pr-3">Last Active</th>
                         <th className="py-2 pr-3">Status</th>
                         <th className="py-2">Access Control</th>
                       </tr>
@@ -4409,22 +4567,36 @@ export const AdminDashboard: React.FC = () => {
                     <tbody>
                       {mgmtFilteredStudents.map((s) => {
                         const isBanned = s.accountStatus === 'banned';
+                        const clsObj = classes.find((c) => c.classId === s.classId);
                         return (
-                          <tr key={s.uid} className="border-b border-[#172554]/5 dark:border-white/5">
+                          <tr
+                            key={s.uid}
+                            onClick={() => void handleOpenMgmtStudentDetails(s)}
+                            className="cursor-pointer border-b border-[#172554]/5 transition hover:bg-[#E7F5FF]/60 dark:border-white/5 dark:hover:bg-slate-800/55"
+                          >
                             <td className="py-2.5 pr-3 font-mono-nums font-semibold text-[#172554] dark:text-[#BFE8FF]">
                               {s.studentId}
                             </td>
                             <td className="py-2.5 pr-3 font-medium text-[#172033] dark:text-white">
-                              <div>{s.fullName}</div>
+                              <div className="flex items-center gap-1.5">
+                                <span>{s.fullName}</span>
+                              </div>
                               {(s.phoneNumber || s.email) && (
                                 <div className="text-[10px] text-[#64748B] dark:text-slate-400">
                                   {s.phoneNumber || s.email}
                                 </div>
                               )}
                             </td>
-                            <td className="py-2.5 pr-3">{s.classId}</td>
+                            <td className="py-2.5 pr-3">
+                              {clsObj ? (language === 'bn' ? clsObj.titleBn : clsObj.title) : s.classId}
+                            </td>
                             <td className="py-2.5 pr-3 text-[#64748B] dark:text-slate-400">
-                              {s.createdAt ? formatTimestamp(s.createdAt) : '—'}
+                              {s.createdAt ? formatDateTime(s.createdAt, language) : '—'}
+                            </td>
+                            <td className="py-2.5 pr-3 text-[#64748B] dark:text-slate-400">
+                              {s.lastActiveAt || s.updatedAt || s.createdAt
+                                ? formatDateTime(s.lastActiveAt || s.updatedAt || s.createdAt, language)
+                                : '—'}
                             </td>
                             <td className="py-2.5 pr-3">
                               <span
@@ -4439,51 +4611,61 @@ export const AdminDashboard: React.FC = () => {
                                 {s.accountStatus}
                               </span>
                             </td>
-                            <td className="py-2.5">
-                              {isBanned ? (
+                            <td className="py-2.5" onClick={(e) => e.stopPropagation()}>
+                              <div className="flex items-center gap-2">
                                 <button
                                   type="button"
-                                  disabled={banBusyUid === s.uid}
-                                  onClick={() => void handleSetStudentBan(s, false)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+                                  onClick={() => void handleOpenMgmtStudentDetails(s)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#172554]/15 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#172554] hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
                                 >
-                                  <UserCheck className="h-3.5 w-3.5" />
-                                  <span>
-                                    {banBusyUid === s.uid
-                                      ? language === 'bn'
-                                        ? 'আপডেট হচ্ছে...'
-                                        : 'Updating...'
-                                      : language === 'bn'
-                                        ? 'আনব্যান করুন'
-                                        : 'Unban'}
-                                  </span>
+                                  <Eye className="h-3.5 w-3.5" />
+                                  <span>{language === 'bn' ? 'বিস্তারিত' : 'Details'}</span>
                                 </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={banBusyUid === s.uid}
-                                  onClick={() => void handleSetStudentBan(s, true)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-50 px-3 py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-400/30 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
-                                >
-                                  <Ban className="h-3.5 w-3.5" />
-                                  <span>
-                                    {banBusyUid === s.uid
-                                      ? language === 'bn'
-                                        ? 'ব্যান হচ্ছে...'
-                                        : 'Banning...'
-                                      : language === 'bn'
-                                        ? 'ব্যান করুন'
-                                        : 'Ban'}
-                                  </span>
-                                </button>
-                              )}
+                                {isBanned ? (
+                                  <button
+                                    type="button"
+                                    disabled={banBusyUid === s.uid}
+                                    onClick={() => void handleSetStudentBan(s, false)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+                                  >
+                                    <UserCheck className="h-3.5 w-3.5" />
+                                    <span>
+                                      {banBusyUid === s.uid
+                                        ? language === 'bn'
+                                          ? 'আপডেট হচ্ছে...'
+                                          : 'Updating...'
+                                        : language === 'bn'
+                                          ? 'আনব্যান'
+                                          : 'Unban'}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={banBusyUid === s.uid}
+                                    onClick={() => void handleSetStudentBan(s, true)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-50 px-3 py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-400/30 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+                                  >
+                                    <Ban className="h-3.5 w-3.5" />
+                                    <span>
+                                      {banBusyUid === s.uid
+                                        ? language === 'bn'
+                                          ? 'ব্যান হচ্ছে...'
+                                          : 'Banning...'
+                                        : language === 'bn'
+                                          ? 'ব্যান'
+                                          : 'Ban'}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
                       })}
                       {mgmtFilteredStudents.length === 0 && (
                         <tr>
-                          <td colSpan={6} className="py-6 text-center text-[#64748B]">
+                          <td colSpan={7} className="py-6 text-center text-[#64748B]">
                             {language === 'bn' ? 'কোনো শিক্ষার্থী অ্যাকাউন্ট পাওয়া যায়নি।' : 'No student accounts found.'}
                           </td>
                         </tr>
@@ -4492,6 +4674,298 @@ export const AdminDashboard: React.FC = () => {
                   </table>
                 </div>
               </div>
+
+              {/* Full User Details Modal inside Student Management */}
+              {selectedMgmtStudent && (() => {
+                const detailClass = classes.find((c) => c.classId === selectedMgmtStudent.classId);
+                const detailProgress = [...(selectedMgmtStudent.progressList || [])].sort(
+                  (a, b) => new Date(String(b.lastViewedAt || 0)).getTime() - new Date(String(a.lastViewedAt || 0)).getTime()
+                );
+                const detailQuizzes = [...(selectedMgmtStudent.quizAttempts || [])].sort(
+                  (a, b) => new Date(String(b.completedAt || 0)).getTime() - new Date(String(a.completedAt || 0)).getTime()
+                );
+                const detailLogs = logs.filter((lg) => lg.actorId === selectedMgmtStudent.uid);
+                const isDetailBanned = selectedMgmtStudent.accountStatus === 'banned';
+                const completedCount =
+                  detailProgress.length > 0
+                    ? detailProgress.filter((p) => p.completed).length
+                    : Number(selectedMgmtStudent.completedLessonsCount || 0);
+
+                return (
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    className="modal-backdrop-enter fixed inset-0 z-50 flex items-end justify-center bg-[#070E24]/70 p-0 sm:items-center sm:p-4"
+                    onClick={() => setSelectedMgmtStudent(null)}
+                  >
+                    <div
+                      className="modal-panel-enter glass-surface relative max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-t-3xl p-5 shadow-2xl sm:rounded-3xl sm:p-7"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMgmtStudent(null)}
+                        aria-label="Close user details"
+                        className="absolute right-4 top-4 rounded-xl p-2 text-[#64748B] hover:bg-[#E7F5FF] hover:text-[#172554] dark:hover:bg-slate-800"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+
+                      {/* Header: Name, ID, Status, Ban/Unban Toggle */}
+                      <div className="flex flex-wrap items-start justify-between gap-4 pr-8">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-display text-lg font-extrabold text-[#172033] dark:text-white">
+                              {selectedMgmtStudent.fullName}
+                            </h3>
+                            <span className="font-mono-nums rounded-lg bg-[#E7F5FF] px-2 py-0.5 text-xs font-bold text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
+                              {selectedMgmtStudent.studentId}
+                            </span>
+                            <span
+                              className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                isDetailBanned
+                                  ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                                  : selectedMgmtStudent.accountStatus === 'suspended'
+                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                    : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              }`}
+                            >
+                              {selectedMgmtStudent.accountStatus}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
+                            {language === 'bn' ? 'নির্বাচিত শ্রেণি:' : 'Selected Class:'}{' '}
+                            <span className="font-semibold text-[#172033] dark:text-slate-200">
+                              {detailClass
+                                ? language === 'bn'
+                                  ? `${detailClass.titleBn} (${detailClass.classId})`
+                                  : `${detailClass.title} (${detailClass.classId})`
+                                : selectedMgmtStudent.classId}
+                            </span>
+                          </p>
+                        </div>
+
+                        {isDetailBanned ? (
+                          <button
+                            type="button"
+                            disabled={banBusyUid === selectedMgmtStudent.uid}
+                            onClick={() => void handleSetStudentBan(selectedMgmtStudent, false)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-950/40 dark:text-emerald-300"
+                          >
+                            <UserCheck className="h-4 w-4" />
+                            <span>
+                              {banBusyUid === selectedMgmtStudent.uid
+                                ? language === 'bn'
+                                  ? 'আপডেট হচ্ছে...'
+                                  : 'Updating...'
+                                : language === 'bn'
+                                  ? 'আনব্যান করুন'
+                                  : 'Unban Account'}
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={banBusyUid === selectedMgmtStudent.uid}
+                            onClick={() => void handleSetStudentBan(selectedMgmtStudent, true)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-400/30 dark:bg-red-950/40 dark:text-red-300"
+                          >
+                            <Ban className="h-4 w-4" />
+                            <span>
+                              {banBusyUid === selectedMgmtStudent.uid
+                                ? language === 'bn'
+                                  ? 'ব্যান হচ্ছে...'
+                                  : 'Banning...'
+                                : language === 'bn'
+                                  ? 'অ্যাকাউন্ট ব্যান করুন'
+                                  : 'Ban Account'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Account Timestamps Grid */}
+                      <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div className="rounded-2xl border border-[#172554]/10 bg-white/75 p-3.5 dark:border-white/10 dark:bg-slate-900/50">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                            <Calendar className="h-3.5 w-3.5" />
+                            <span>{language === 'bn' ? 'অ্যাকাউন্ট তৈরির সময়' : 'Account Created'}</span>
+                          </div>
+                          <p className="mt-1 text-xs font-bold text-[#172033] dark:text-white">
+                            {formatDateTime(selectedMgmtStudent.createdAt, language)}
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-[#172554]/10 bg-white/75 p-3.5 dark:border-white/10 dark:bg-slate-900/50">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                            <Clock className="h-3.5 w-3.5" />
+                            <span>{language === 'bn' ? 'সর্বশেষ লগইন' : 'Last Login'}</span>
+                          </div>
+                          <p className="mt-1 text-xs font-bold text-[#172033] dark:text-white">
+                            {formatDateTime(selectedMgmtStudent.lastLoginAt || selectedMgmtStudent.createdAt, language)}
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-[#172554]/10 bg-white/75 p-3.5 dark:border-white/10 dark:bg-slate-900/50">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                            <Activity className="h-3.5 w-3.5" />
+                            <span>{language === 'bn' ? 'সর্বশেষ সক্রিয়' : 'Last Active'}</span>
+                          </div>
+                          <p className="mt-1 text-xs font-bold text-[#172033] dark:text-white">
+                            {formatDateTime(
+                              selectedMgmtStudent.lastActiveAt ||
+                                selectedMgmtStudent.updatedAt ||
+                                selectedMgmtStudent.createdAt,
+                              language
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Learning & Class Activity History */}
+                      <div className="mt-5 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <History className="h-4 w-4 text-[#172554] dark:text-[#BFE8FF]" />
+                            <h4 className="font-display text-sm font-bold text-[#172033] dark:text-white">
+                              {language === 'bn'
+                                ? 'শিক্ষা ও ক্লাস অ্যাক্টিভিটি হিস্টোরি'
+                                : 'Learning & Class Activity History'}
+                            </h4>
+                          </div>
+                          <div className="flex items-center gap-2 text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                            <span>
+                              {language === 'bn' ? 'দেখা ক্লাস:' : 'Watched:'} {detailProgress.length}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {language === 'bn' ? 'সম্পন্ন:' : 'Completed:'} {completedCount}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {language === 'bn' ? 'কুইজ:' : 'Quizzes:'}{' '}
+                              {Math.max(detailQuizzes.length, Number(selectedMgmtStudent.quizAttemptsCount || 0))}
+                            </span>
+                          </div>
+                        </div>
+
+                        {selectedMgmtDetailsLoading && (
+                          <p className="text-xs text-[#64748B] dark:text-slate-400">
+                            {language === 'bn' ? 'বিস্তারিত তথ্য লোড হচ্ছে...' : 'Loading Firebase activity history...'}
+                          </p>
+                        )}
+
+                        <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                          {detailProgress.length === 0 ? (
+                            <p className="rounded-2xl border border-[#172554]/10 bg-white/60 py-4 text-center text-xs text-[#64748B] dark:border-white/10 dark:bg-slate-900/40 dark:text-slate-400">
+                              {language === 'bn'
+                                ? 'এখনো কোনো ক্লাস দেখা বা সম্পন্ন করার হিস্টোরি নেই।'
+                                : 'No watched or completed classes recorded yet.'}
+                            </p>
+                          ) : (
+                            detailProgress.map((prog) => {
+                              const lessonObj = lessons.find((l) => l.lessonId === prog.lessonId);
+                              const subjObj = subjects.find((sj) => sj.subjectId === (prog.subjectId || lessonObj?.subjectId));
+                              return (
+                                <div
+                                  key={prog.progressId || prog.lessonId}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#172554]/10 bg-white/75 px-3.5 py-2.5 text-xs dark:border-white/10 dark:bg-slate-900/50"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-[#172033] dark:text-white">
+                                      {lessonObj
+                                        ? language === 'bn'
+                                          ? lessonObj.titleBn || lessonObj.title
+                                          : lessonObj.title
+                                        : prog.lessonId}
+                                    </p>
+                                    <p className="text-[11px] text-[#64748B] dark:text-slate-400">
+                                      {subjObj
+                                        ? language === 'bn'
+                                          ? subjObj.titleBn || subjObj.title
+                                          : subjObj.title
+                                        : prog.classId}{' '}
+                                      · {formatDateTime(prog.completedAt || prog.lastViewedAt, language)}
+                                    </p>
+                                  </div>
+                                  <span
+                                    className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                      prog.completed
+                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                        : 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'
+                                    }`}
+                                  >
+                                    {prog.completed
+                                      ? language === 'bn'
+                                        ? 'সম্পন্ন'
+                                        : 'Completed'
+                                      : language === 'bn'
+                                        ? 'দেখা হয়েছে'
+                                        : 'Watched'}
+                                  </span>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        {detailQuizzes.length > 0 && (
+                          <div>
+                            <p className="mb-2 text-xs font-bold text-[#172033] dark:text-white">
+                              {language === 'bn' ? 'কুইজ ফলাফল হিস্টোরি' : 'Quiz Attempt History'}
+                            </p>
+                            <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
+                              {detailQuizzes.map((qa) => {
+                                const lessonObj = lessons.find((l) => l.lessonId === qa.lessonId);
+                                return (
+                                  <div
+                                    key={qa.attemptId}
+                                    className="flex items-center justify-between gap-2 rounded-xl border border-[#172554]/10 bg-white/70 px-3 py-2 text-xs dark:border-white/10 dark:bg-slate-900/45"
+                                  >
+                                    <span className="font-medium text-[#172033] dark:text-slate-200">
+                                      {lessonObj
+                                        ? language === 'bn'
+                                          ? lessonObj.titleBn || lessonObj.title
+                                          : lessonObj.title
+                                        : qa.lessonId}
+                                    </span>
+                                    <span className="text-[11px] text-[#64748B] dark:text-slate-400">
+                                      {qa.score}/{qa.totalQuestions} · {formatDateTime(qa.completedAt, language)}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {detailLogs.length > 0 && (
+                          <div>
+                            <p className="mb-2 text-xs font-bold text-[#172033] dark:text-white">
+                              {language === 'bn' ? 'লগইন ও সেশন লগ' : 'Session & Login Activity'}
+                            </p>
+                            <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
+                              {detailLogs.map((lg) => (
+                                <div
+                                  key={lg.logId}
+                                  className="flex items-center justify-between gap-2 rounded-xl border border-[#172554]/10 bg-white/70 px-3 py-2 text-xs dark:border-white/10 dark:bg-slate-900/45"
+                                >
+                                  <span className="font-medium text-[#172033] dark:text-slate-200">
+                                    {lg.action} {lg.target ? `· ${lg.target}` : ''}
+                                  </span>
+                                  <span className="text-[11px] text-[#64748B] dark:text-slate-400">
+                                    {formatDateTime(lg.timestamp, language)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 

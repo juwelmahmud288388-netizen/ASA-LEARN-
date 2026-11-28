@@ -38,6 +38,7 @@
         "preferredTheme": { "type": "string", "enum": ["light", "dark"] },
         "role": { "type": "string", "enum": ["student", "admin", "owner"] },
         "accountStatus": { "type": "string", "enum": ["active", "suspended", "banned"] },
+        "bannedAt": { "type": "string", "maxLength": 64 },
         "dailyGoalMinutes": { "type": "integer" },
         "streakDays": { "type": "integer" },
         "lastActiveDate": { "type": "string", "maxLength": 20 },
@@ -49,7 +50,9 @@
         "activeBorder": { "type": "string", "maxLength": 64 },
         "unlockedBorders": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "studentId", "fullName", "classId", "preferredLanguage", "role", "accountStatus", "createdAt", "updatedAt"]
     },

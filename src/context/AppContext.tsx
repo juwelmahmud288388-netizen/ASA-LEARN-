@@ -14,9 +14,11 @@ import {
   getDoc,
   getDocs,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -172,7 +174,7 @@ interface AppContextValue {
     preferredLanguage: Language;
     password: string;
   }) => Promise<{ profile: UserProfile }>;
-  unlockStudentProfile: (password: string) => Promise<{ profile: UserProfile }>;
+  unlockStudentProfile: (fullName: string, password: string) => Promise<{ profile: UserProfile }>;
   loginAdminWithPassword: (password: string) => Promise<void>;
   logoutAdmin: () => Promise<void>;
   changeAdminPassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -686,8 +688,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
+      let verifiedAdmin = false;
       if (fbUser) {
-        let verifiedAdmin = isOwnerEmail(fbUser.email) && fbUser.emailVerified;
+        verifiedAdmin = isOwnerEmail(fbUser.email) && fbUser.emailVerified;
         if (!verifiedAdmin) {
           try {
             const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
@@ -760,7 +763,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      const hydrated =
+      let hydrated =
         meRes.ok && meRes.data?.profile
           ? {
               profile: meRes.data.profile,
@@ -770,6 +773,97 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               quizAttempts: Array.isArray(meRes.data.quizAttempts) ? meRes.data.quizAttempts : [],
             }
           : localGetCurrentStudent();
+
+      if (!hydrated?.profile && fbUser && !verifiedAdmin) {
+        try {
+          const userSnap = await getDoc(doc(db, 'users', fbUser.uid));
+          if (userSnap.exists()) {
+            const d = userSnap.data() as Record<string, unknown>;
+            if (d.role === 'student') {
+              const toIso = (val: unknown): string => {
+                if (!val) return '';
+                if (typeof val === 'string') return val;
+                if (typeof val === 'number') return new Date(val).toISOString();
+                if (typeof val === 'object' && val !== null) {
+                  const obj = val as { toDate?: () => Date; seconds?: number; _seconds?: number };
+                  if (typeof obj.toDate === 'function') return obj.toDate().toISOString();
+                  const sec = obj.seconds ?? obj._seconds;
+                  if (typeof sec === 'number') return new Date(sec * 1000).toISOString();
+                }
+                return '';
+              };
+              const [progSnap, bmSnap, noteSnap, quizSnap] = await Promise.all([
+                getDocs(query(collection(db, 'studentProgress'), where('studentId', '==', fbUser.uid))).catch(() => null),
+                getDocs(query(collection(db, 'bookmarks'), where('studentId', '==', fbUser.uid))).catch(() => null),
+                getDocs(query(collection(db, 'studentNotes'), where('studentId', '==', fbUser.uid))).catch(() => null),
+                getDocs(query(collection(db, 'quizAttempts'), where('studentId', '==', fbUser.uid))).catch(() => null),
+              ]);
+              hydrated = {
+                profile: {
+                  uid: String(d.uid || fbUser.uid),
+                  studentId: String(d.studentId || fbUser.uid),
+                  fullName: String(d.fullName || 'Student'),
+                  classId: String(d.classId || 'class-9'),
+                  preferredLanguage: d.preferredLanguage === 'bn' ? 'bn' : 'en',
+                  preferredTheme: d.preferredTheme === 'dark' ? 'dark' : 'light',
+                  role: 'student',
+                  accountStatus:
+                    d.accountStatus === 'banned'
+                      ? 'banned'
+                      : d.accountStatus === 'suspended'
+                        ? 'suspended'
+                        : 'active',
+                  dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
+                  createdAt: toIso(d.createdAt),
+                  updatedAt: toIso(d.updatedAt),
+                  lastLoginAt: toIso(d.lastLoginAt) || undefined,
+                  lastActiveAt: toIso(d.lastActiveAt) || undefined,
+                },
+                progressList: progSnap
+                  ? progSnap.docs.map((p) => {
+                      const pd = p.data() as Record<string, unknown>;
+                      return {
+                        ...(pd as unknown as StudentProgress),
+                        lastViewedAt: toIso(pd.lastViewedAt),
+                        ...(pd.completedAt ? { completedAt: toIso(pd.completedAt) } : {}),
+                      };
+                    })
+                  : [],
+                bookmarks: bmSnap
+                  ? bmSnap.docs.map((b) => {
+                      const bd = b.data() as Record<string, unknown>;
+                      return {
+                        ...(bd as unknown as BookmarkItem),
+                        createdAt: toIso(bd.createdAt),
+                      };
+                    })
+                  : [],
+                notes: noteSnap
+                  ? noteSnap.docs.map((n) => {
+                      const nd = n.data() as Record<string, unknown>;
+                      return {
+                        ...(nd as unknown as StudentNote),
+                        createdAt: toIso(nd.createdAt),
+                        updatedAt: toIso(nd.updatedAt),
+                      };
+                    })
+                  : [],
+                quizAttempts: quizSnap
+                  ? quizSnap.docs.map((q) => {
+                      const qd = q.data() as Record<string, unknown>;
+                      return {
+                        ...(qd as unknown as QuizAttempt),
+                        completedAt: toIso(qd.completedAt),
+                      };
+                    })
+                  : [],
+              };
+            }
+          }
+        } catch {
+          // Best-effort Firestore student fallback
+        }
+      }
 
       if (hydrated?.profile) {
         if (hydrated.profile.accountStatus === 'banned') {
@@ -785,7 +879,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         setIsBannedStudent(false);
-        if (meRes.ok && meRes.data?.profile) {
+        if ((meRes.ok && meRes.data?.profile) || (fbUser && !verifiedAdmin)) {
           void localMirrorStudentState(hydrated);
         }
         setUserProfile(hydrated.profile);
@@ -1529,6 +1623,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const res = await safeJsonFetch<{
         profile?: UserProfile;
         studentToken?: string;
+        customToken?: string | null;
         progressList?: StudentProgress[];
         bookmarks?: BookmarkItem[];
         notes?: StudentNote[];
@@ -1556,6 +1651,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } catch {
             // ignore
           }
+        }
+        if (res.data.customToken) {
+          await signInWithCustomToken(auth, String(res.data.customToken)).catch(() => {});
         }
         bundle = {
           profile: res.data.profile,
@@ -1613,10 +1711,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [preferredGroup]
   );
 
-  const unlockStudentProfile = useCallback(async (password: string) => {
+  const unlockStudentProfile = useCallback(async (fullName: string, password: string) => {
     const res = await safeJsonFetch<{
       profile?: UserProfile;
       studentToken?: string;
+      customToken?: string | null;
       progressList?: StudentProgress[];
       bookmarks?: BookmarkItem[];
       notes?: StudentNote[];
@@ -1626,7 +1725,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ fullName, password }),
     });
 
     let bundle: {
@@ -1645,6 +1744,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           // ignore
         }
       }
+      if (res.data.customToken) {
+        await signInWithCustomToken(auth, String(res.data.customToken)).catch(() => {});
+      }
       bundle = {
         profile: res.data.profile,
         progressList: Array.isArray(res.data.progressList) ? res.data.progressList : [],
@@ -1654,9 +1756,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
       await localMirrorStudentState(bundle, password);
     } else if (shouldFallbackToLocal(res)) {
-      bundle = await localUnlockStudentProfile(password);
+      bundle = await localUnlockStudentProfile(fullName, password);
     } else {
-      throw new Error(res.errorMessage || 'Could not unlock profile.');
+      throw new Error(res.errorMessage || 'Could not log in to profile.');
     }
 
     if (bundle.profile.accountStatus === 'banned') {
@@ -2353,19 +2455,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await setLanguage(payload.language);
       }
 
-      if (!userProfile) {
-        const autoPasscode = `asa-${createClientId('key').slice(-8)}`;
-        try {
-          await createStudentProfile({
-            fullName: cleanName,
-            classId: targetClassId,
-            preferredLanguage: targetLang,
-            password: autoPasscode,
-          });
-        } catch {
-          // Onboarding local preferences are saved cleanly even if profile sync retries later
-        }
-      } else {
+      if (userProfile) {
         await updateUserProfile({
           fullName: cleanName,
           classId: targetClassId,
@@ -2376,7 +2466,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setOnboardingOpen(false);
       navigate('/');
     },
-    [language, setLanguage, userProfile, createStudentProfile, updateUserProfile, navigate]
+    [language, setLanguage, userProfile, updateUserProfile, navigate]
   );
 
   const openStudentModal = useCallback((tab: 'create' | 'unlock' = 'create') => {

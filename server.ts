@@ -341,10 +341,35 @@ interface StoredStudentRecord {
   passwordHash: string;
   createdAt: string;
   updatedAt: string;
+  lastLoginAt?: string;
+  lastActiveAt?: string;
   progressList: Array<Record<string, unknown>>;
   bookmarks: Array<Record<string, unknown>>;
   notes: Array<Record<string, unknown>>;
   quizAttempts: Array<Record<string, unknown>>;
+}
+
+function normalizeStudentName(name: string): string {
+  return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function toIsoStringSafe(ts: unknown): string | undefined {
+  if (!ts) return undefined;
+  if (typeof ts === 'string') return ts;
+  if (ts instanceof Date) return ts.toISOString();
+  if (typeof ts === 'number') return new Date(ts).toISOString();
+  if (typeof ts === 'object' && ts !== null) {
+    if ('toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
+      return (ts as { toDate: () => Date }).toDate().toISOString();
+    }
+    if ('_seconds' in ts) {
+      return new Date(Number((ts as { _seconds: number })._seconds) * 1000).toISOString();
+    }
+    if ('seconds' in ts) {
+      return new Date(Number((ts as { seconds: number }).seconds) * 1000).toISOString();
+    }
+  }
+  return undefined;
 }
 
 function hashPasscodeKey(passcode: string): string {
@@ -381,6 +406,8 @@ function sanitizeStudentProfile(rec: StoredStudentRecord) {
     dailyGoalMinutes: rec.dailyGoalMinutes,
     createdAt: rec.createdAt,
     updatedAt: rec.updatedAt,
+    lastLoginAt: rec.lastLoginAt || rec.createdAt,
+    lastActiveAt: rec.lastActiveAt || rec.updatedAt || rec.createdAt,
   };
 }
 
@@ -2113,7 +2140,7 @@ async function startServer() {
     });
   });
 
-  // Password-Only Student Profile Creation & Restore (No Email, No Phone, No OTP)
+  // Persistent 1-to-1 Student Account Creation & Login (Exact Name + Password)
   app.post('/api/student/profile/create', async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     if (!checkRateLimit(`stu-create:${ip}`, 25, 60_000)) {
@@ -2122,7 +2149,7 @@ async function startServer() {
     }
     try {
       const { fullName, classId = 'class-9', preferredLanguage = 'en', password } = req.body || {};
-      const cleanName = String(fullName || '').trim();
+      const cleanName = String(fullName || '').trim().replace(/\s+/g, ' ');
       const cleanPass = String(password || '').trim();
       if (!cleanName || cleanName.length < 2) {
         res.status(400).json({ error: 'Please enter your name (at least 2 characters).' });
@@ -2133,19 +2160,41 @@ async function startServer() {
         return;
       }
 
+      const nameKey = normalizeStudentName(cleanName);
       const store = loadStudentStore();
-      const passcodeKey = hashPasscodeKey(cleanPass);
-      const conflict = Object.values(store).find((s) => s.passcodeKey === passcodeKey);
-      if (conflict) {
+      const localConflict = Object.values(store).find((s) => normalizeStudentName(s.fullName) === nameKey);
+      if (localConflict) {
         res.status(409).json({
-          error:
-            'This exact password is already linked to an existing profile. Use "Restore Profile" with this password or choose a different personal password.',
+          code: 'NAME_ALREADY_EXISTS',
+          error: 'An account with this exact name already exists. Please log in instead with your Name and Password.',
         });
         return;
       }
 
+      // Also check existing Firestore student profiles to prevent duplicate Name across restarts/instances
+      try {
+        const fsUsers = await adminDb.collection('users').where('role', '==', 'student').get();
+        let fsConflict = false;
+        fsUsers.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (normalizeStudentName(String(d.fullName || '')) === nameKey) {
+            fsConflict = true;
+          }
+        });
+        if (fsConflict) {
+          res.status(409).json({
+            code: 'NAME_ALREADY_EXISTS',
+            error: 'An account with this exact name already exists. Please log in instead with your Name and Password.',
+          });
+          return;
+        }
+      } catch {
+        // Best-effort Firestore duplicate check
+      }
+
       const uid = `stu_${crypto.randomBytes(8).toString('hex')}`;
       const studentId = `ASA-${crypto.randomInt(1000, 9999)}`;
+      const passcodeKey = hashPasscodeKey(cleanPass);
       const passwordHash = await bcrypt.hash(cleanPass, 10);
       const now = new Date().toISOString();
 
@@ -2163,6 +2212,8 @@ async function startServer() {
         passwordHash,
         createdAt: now,
         updatedAt: now,
+        lastLoginAt: now,
+        lastActiveAt: now,
         progressList: [],
         bookmarks: [],
         notes: [],
@@ -2177,15 +2228,41 @@ async function startServer() {
         'student_registration'
       );
 
-      // Best-effort Firestore mirror
+      // Best-effort Firestore persistence (profile + server-only authSecret)
       try {
         await adminDb.collection('users').doc(uid).set({
-          ...sanitizeStudentProfile(record),
+          uid: record.uid,
+          studentId: record.studentId,
+          fullName: record.fullName,
+          classId: record.classId,
+          preferredLanguage: record.preferredLanguage,
+          preferredTheme: record.preferredTheme,
+          role: record.role,
+          accountStatus: record.accountStatus,
+          dailyGoalMinutes: record.dailyGoalMinutes,
           createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+          lastLoginAt: FieldValue.serverTimestamp(),
+          lastActiveAt: FieldValue.serverTimestamp(),
+        });
+        await adminDb.collection('authSecrets').doc(uid).set({
+          uid,
+          fullNameLower: nameKey,
+          passwordHash,
+          studentId,
+          failedAttempts: 0,
+          lockedUntil: null,
           updatedAt: FieldValue.serverTimestamp(),
         });
       } catch {
         // Preview sandbox fallback
+      }
+
+      let customToken: string | null = null;
+      try {
+        customToken = await adminAuth.createCustomToken(uid, { role: 'student' });
+      } catch {
+        customToken = null;
       }
 
       const token = signSessionToken({ uid, role: 'student', exp: Date.now() + 30 * 24 * 60 * 60 * 1000 });
@@ -2198,6 +2275,7 @@ async function startServer() {
 
       res.status(201).json({
         studentToken: token,
+        customToken,
         profile: sanitizeStudentProfile(record),
         progressList: record.progressList,
         bookmarks: record.bookmarks,
@@ -2216,26 +2294,124 @@ async function startServer() {
       return;
     }
     try {
-      const { password } = req.body || {};
+      const { fullName, password } = req.body || {};
+      const cleanName = String(fullName || '').trim().replace(/\s+/g, ' ');
       const cleanPass = String(password || '').trim();
-      if (!cleanPass) {
-        res.status(400).json({ error: 'Please enter your profile password.' });
+      if (!cleanName || !cleanPass) {
+        res.status(400).json({ error: 'Please enter both your Name and Password.' });
         return;
       }
 
+      const nameKey = normalizeStudentName(cleanName);
       const store = loadStudentStore();
-      const passcodeKey = hashPasscodeKey(cleanPass);
-      const match = Object.values(store).find((s) => s.passcodeKey === passcodeKey);
+      let match = Object.values(store).find((s) => normalizeStudentName(s.fullName) === nameKey);
+
+      // If not found in local JSON store, hydrate existing record from Firebase Firestore (never generate a new uid)
+      if (!match) {
+        try {
+          const usersSnap = await adminDb.collection('users').where('role', '==', 'student').get();
+          let fsUserDoc: Record<string, unknown> | null = null;
+          let fsUid = '';
+          usersSnap.forEach((docSnap) => {
+            const d = docSnap.data() as Record<string, unknown>;
+            if (normalizeStudentName(String(d.fullName || '')) === nameKey) {
+              fsUserDoc = d;
+              fsUid = String(d.uid || docSnap.id);
+            }
+          });
+          if (fsUserDoc && fsUid) {
+            const secretSnap = await adminDb.collection('authSecrets').doc(fsUid).get();
+            const fsPasswordHash = secretSnap.exists ? String(secretSnap.data()?.passwordHash || '') : '';
+            if (fsPasswordHash) {
+              const [progSnap, bmSnap, noteSnap, quizSnap] = await Promise.all([
+                adminDb.collection('studentProgress').where('studentId', '==', fsUid).get().catch(() => null),
+                adminDb.collection('bookmarks').where('studentId', '==', fsUid).get().catch(() => null),
+                adminDb.collection('studentNotes').where('studentId', '==', fsUid).get().catch(() => null),
+                adminDb.collection('quizAttempts').where('studentId', '==', fsUid).get().catch(() => null),
+              ]);
+              const d = fsUserDoc as Record<string, unknown>;
+              const createdIso = toIsoStringSafe(d.createdAt) || new Date().toISOString();
+              const updatedIso = toIsoStringSafe(d.updatedAt) || createdIso;
+              match = {
+                uid: fsUid,
+                studentId: String(d.studentId || fsUid),
+                fullName: String(d.fullName || cleanName),
+                classId: String(d.classId || 'class-9'),
+                preferredLanguage: d.preferredLanguage === 'bn' ? 'bn' : 'en',
+                preferredTheme: d.preferredTheme === 'dark' ? 'dark' : 'light',
+                role: 'student',
+                accountStatus:
+                  d.accountStatus === 'banned'
+                    ? 'banned'
+                    : d.accountStatus === 'suspended'
+                      ? 'suspended'
+                      : 'active',
+                ...(d.bannedAt ? { bannedAt: String(d.bannedAt) } : {}),
+                dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
+                passcodeKey: '',
+                passwordHash: fsPasswordHash,
+                createdAt: createdIso,
+                updatedAt: updatedIso,
+                lastLoginAt: toIsoStringSafe(d.lastLoginAt) || createdIso,
+                lastActiveAt: toIsoStringSafe(d.lastActiveAt) || updatedIso,
+                progressList: progSnap
+                  ? progSnap.docs.map((p) => ({
+                      ...p.data(),
+                      lastViewedAt: toIsoStringSafe(p.data().lastViewedAt) || updatedIso,
+                      ...(p.data().completedAt ? { completedAt: toIsoStringSafe(p.data().completedAt) } : {}),
+                    }))
+                  : [],
+                bookmarks: bmSnap
+                  ? bmSnap.docs.map((b) => ({
+                      ...b.data(),
+                      createdAt: toIsoStringSafe(b.data().createdAt) || createdIso,
+                    }))
+                  : [],
+                notes: noteSnap
+                  ? noteSnap.docs.map((n) => ({
+                      ...n.data(),
+                      createdAt: toIsoStringSafe(n.data().createdAt) || createdIso,
+                      updatedAt: toIsoStringSafe(n.data().updatedAt) || updatedIso,
+                    }))
+                  : [],
+                quizAttempts: quizSnap
+                  ? quizSnap.docs.map((q) => ({
+                      ...q.data(),
+                      completedAt: toIsoStringSafe(q.data().completedAt) || updatedIso,
+                    }))
+                  : [],
+              };
+            }
+          }
+        } catch {
+          // Best-effort Firestore lookup
+        }
+      }
 
       if (!match) {
-        res.status(404).json({ error: 'No student profile found for that password.' });
+        res.status(404).json({
+          error: 'No student account found with this exact name. Please check your spelling or create a new account.',
+        });
         return;
       }
 
       const valid = await bcrypt.compare(cleanPass, match.passwordHash);
       if (!valid) {
-        res.status(401).json({ error: 'Incorrect password.' });
+        res.status(401).json({ error: 'Incorrect password for this student account.' });
         return;
+      }
+
+      // Check Firestore accountStatus in case admin banned the student remotely in Firebase
+      try {
+        const fsSnap = await adminDb.collection('users').doc(match.uid).get();
+        if (fsSnap.exists) {
+          const fsStatus = fsSnap.data()?.accountStatus;
+          if (fsStatus === 'banned' || fsStatus === 'suspended' || fsStatus === 'active') {
+            match.accountStatus = fsStatus;
+          }
+        }
+      } catch {
+        // Non-blocking
       }
 
       if (match.accountStatus === 'banned') {
@@ -2251,6 +2427,45 @@ async function startServer() {
         return;
       }
 
+      const now = new Date().toISOString();
+      match.lastLoginAt = now;
+      match.lastActiveAt = now;
+      match.updatedAt = now;
+      store[match.uid] = match;
+      saveStudentStore(store);
+
+      const overrides = loadContentOverrides();
+      overrides.activityLogs.unshift({
+        logId: `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        actorId: match.uid,
+        actorName: match.fullName,
+        action: 'STUDENT_LOGIN',
+        target: `${match.studentId} (${match.classId})`,
+        timestamp: now,
+      });
+      overrides.activityLogs = overrides.activityLogs.slice(0, 120);
+      saveContentOverrides(overrides);
+
+      try {
+        await adminDb.collection('users').doc(match.uid).set(
+          {
+            lastLoginAt: FieldValue.serverTimestamp(),
+            lastActiveAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } catch {
+        // Best-effort Firestore sync
+      }
+
+      let customToken: string | null = null;
+      try {
+        customToken = await adminAuth.createCustomToken(match.uid, { role: 'student' });
+      } catch {
+        customToken = null;
+      }
+
       const sanitized = sanitizeStudentProfile(match);
 
       const token = signSessionToken({ uid: match.uid, role: 'student', exp: Date.now() + 30 * 24 * 60 * 60 * 1000 });
@@ -2263,6 +2478,7 @@ async function startServer() {
 
       res.json({
         studentToken: token,
+        customToken,
         profile: sanitized,
         progressList: match.progressList || [],
         bookmarks: match.bookmarks || [],
@@ -2270,7 +2486,7 @@ async function startServer() {
         quizAttempts: match.quizAttempts || [],
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Could not unlock profile.' });
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Could not log in to profile.' });
     }
   });
 
@@ -2295,6 +2511,13 @@ async function startServer() {
       });
       return;
     }
+    const nowMs = Date.now();
+    const lastActiveMs = rec.lastActiveAt ? new Date(rec.lastActiveAt).getTime() : 0;
+    if (!lastActiveMs || nowMs - lastActiveMs > 60_000) {
+      rec.lastActiveAt = new Date(nowMs).toISOString();
+      store[rec.uid] = rec;
+      saveStudentStore(store);
+    }
     res.json({
       profile: sanitizeStudentProfile(rec),
       progressList: rec.progressList || [],
@@ -2304,7 +2527,7 @@ async function startServer() {
     });
   });
 
-  app.patch('/api/student/profile/me', (req: Request, res: Response) => {
+  app.patch('/api/student/profile/me', async (req: Request, res: Response) => {
     const stuUser = resolveStudentCookie(req);
     if (!stuUser) {
       res.status(401).json({ error: 'Student profile not unlocked.' });
@@ -2325,16 +2548,43 @@ async function startServer() {
       return;
     }
     const { fullName, classId, preferredLanguage, preferredTheme, dailyGoalMinutes } = req.body || {};
-    if (typeof fullName === 'string' && fullName.trim().length >= 2) rec.fullName = fullName.trim().slice(0, 120);
+    if (typeof fullName === 'string' && fullName.trim().length >= 2) {
+      const cleanNextName = fullName.trim().replace(/\s+/g, ' ').slice(0, 120);
+      const nextKey = normalizeStudentName(cleanNextName);
+      const dup = Object.values(store).find((s) => s.uid !== rec.uid && normalizeStudentName(s.fullName) === nextKey);
+      if (dup) {
+        res.status(409).json({ error: 'Another student account already uses this exact name.' });
+        return;
+      }
+      rec.fullName = cleanNextName;
+    }
     if (typeof classId === 'string' && classId.trim()) rec.classId = classId.trim();
     if (preferredLanguage === 'bn' || preferredLanguage === 'en') rec.preferredLanguage = preferredLanguage;
     if (preferredTheme === 'light' || preferredTheme === 'dark') rec.preferredTheme = preferredTheme;
     if (typeof dailyGoalMinutes === 'number' && dailyGoalMinutes >= 5 && dailyGoalMinutes <= 600) {
       rec.dailyGoalMinutes = dailyGoalMinutes;
     }
-    rec.updatedAt = new Date().toISOString();
+    const now = new Date().toISOString();
+    rec.updatedAt = now;
+    rec.lastActiveAt = now;
     store[rec.uid] = rec;
     saveStudentStore(store);
+    try {
+      await adminDb.collection('users').doc(rec.uid).set(
+        {
+          fullName: rec.fullName,
+          classId: rec.classId,
+          preferredLanguage: rec.preferredLanguage,
+          preferredTheme: rec.preferredTheme,
+          dailyGoalMinutes: rec.dailyGoalMinutes,
+          lastActiveAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch {
+      // Best-effort Firestore sync
+    }
     res.json({ profile: sanitizeStudentProfile(rec) });
   });
 
@@ -2389,14 +2639,29 @@ async function startServer() {
     if (idx >= 0) rec.progressList[idx] = item;
     else rec.progressList.unshift(item);
     rec.updatedAt = now;
+    rec.lastActiveAt = now;
     saveStudentStore(store);
     const sanitized = sanitizeStudentProfile(rec);
 
     try {
       await adminDb.collection('users').doc(rec.uid).set(
         {
-          ...sanitized,
+          lastActiveAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      await adminDb.collection('studentProgress').doc(progressId).set(
+        {
+          progressId,
+          studentId: rec.uid,
+          lessonId: String(lessonId),
+          classId: String(classId || ''),
+          subjectId: String(subjectId || ''),
+          chapterId: String(chapterId || ''),
+          completed: nextCompleted,
+          ...(nextCompleted ? { completedAt: FieldValue.serverTimestamp() } : {}),
+          lastViewedAt: FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
@@ -2529,13 +2794,15 @@ async function startServer() {
       totalQuestions: Number(totalQuestions || 1),
       completedAt: new Date().toISOString(),
     });
-    rec.updatedAt = new Date().toISOString();
+    const now = new Date().toISOString();
+    rec.updatedAt = now;
+    rec.lastActiveAt = now;
     saveStudentStore(store);
     const sanitized = sanitizeStudentProfile(rec);
     try {
       await adminDb.collection('users').doc(rec.uid).set(
         {
-          ...sanitized,
+          lastActiveAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -2839,15 +3106,84 @@ async function startServer() {
         ...sanitizeStudentProfile(s),
         completedLessonsCount: (s.progressList || []).filter((p) => p.completed).length,
         quizAttemptsCount: (s.quizAttempts || []).length,
+        progressList: s.progressList || [],
+        quizAttempts: s.quizAttempts || [],
+        notesCount: (s.notes || []).length,
+        bookmarksCount: (s.bookmarks || []).length,
       });
     });
 
     try {
-      const snap = await adminDb.collection('users').where('role', '==', 'student').limit(200).get();
+      const [snap, progSnap, quizSnap] = await Promise.all([
+        adminDb.collection('users').where('role', '==', 'student').limit(300).get(),
+        adminDb.collection('studentProgress').limit(600).get().catch(() => null),
+        adminDb.collection('quizAttempts').limit(400).get().catch(() => null),
+      ]);
+
+      const progByUid = new Map<string, Array<Record<string, unknown>>>();
+      if (progSnap) {
+        progSnap.forEach((docSnap) => {
+          const p = docSnap.data() as Record<string, unknown>;
+          const sid = String(p.studentId || '');
+          if (!sid) return;
+          const list = progByUid.get(sid) || [];
+          list.push({
+            ...p,
+            lastViewedAt: toIsoStringSafe(p.lastViewedAt) || '',
+            ...(p.completedAt ? { completedAt: toIsoStringSafe(p.completedAt) } : {}),
+          });
+          progByUid.set(sid, list);
+        });
+      }
+
+      const quizByUid = new Map<string, Array<Record<string, unknown>>>();
+      if (quizSnap) {
+        quizSnap.forEach((docSnap) => {
+          const q = docSnap.data() as Record<string, unknown>;
+          const sid = String(q.studentId || '');
+          if (!sid) return;
+          const list = quizByUid.get(sid) || [];
+          list.push({
+            ...q,
+            completedAt: toIsoStringSafe(q.completedAt) || '',
+          });
+          quizByUid.set(sid, list);
+        });
+      }
+
       snap.forEach((docSnap) => {
         const d = docSnap.data() as Record<string, unknown>;
         const uid = String(d.uid || docSnap.id);
-        if (!uid || mergedMap.has(uid)) return;
+        if (!uid) return;
+        const fsCreatedAt = toIsoStringSafe(d.createdAt);
+        const fsUpdatedAt = toIsoStringSafe(d.updatedAt);
+        const fsLastLoginAt = toIsoStringSafe(d.lastLoginAt);
+        const fsLastActiveAt = toIsoStringSafe(d.lastActiveAt);
+        const fsProgress = progByUid.get(uid) || [];
+        const fsQuizzes = quizByUid.get(uid) || [];
+
+        const existing = mergedMap.get(uid);
+        if (existing) {
+          if (d.accountStatus === 'banned' || d.accountStatus === 'suspended') {
+            existing.accountStatus = d.accountStatus;
+          }
+          if (fsLastLoginAt && (!existing.lastLoginAt || fsLastLoginAt > String(existing.lastLoginAt))) {
+            existing.lastLoginAt = fsLastLoginAt;
+          }
+          if (fsLastActiveAt && (!existing.lastActiveAt || fsLastActiveAt > String(existing.lastActiveAt))) {
+            existing.lastActiveAt = fsLastActiveAt;
+          }
+          if (fsProgress.length > 0 && (!Array.isArray(existing.progressList) || existing.progressList.length === 0)) {
+            existing.progressList = fsProgress;
+            existing.completedLessonsCount = fsProgress.filter((p) => p.completed).length;
+          }
+          if (fsQuizzes.length > 0 && (!Array.isArray(existing.quizAttempts) || existing.quizAttempts.length === 0)) {
+            existing.quizAttempts = fsQuizzes;
+            existing.quizAttemptsCount = fsQuizzes.length;
+          }
+          return;
+        }
+
         mergedMap.set(uid, {
           uid,
           studentId: String(d.studentId || uid),
@@ -2863,9 +3199,14 @@ async function startServer() {
                 : 'active',
           ...(d.bannedAt ? { bannedAt: String(d.bannedAt) } : {}),
           dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
-          completedLessonsCount: 0,
-          quizAttemptsCount: 0,
-          ...(d.createdAt ? { createdAt: String(d.createdAt) } : {}),
+          completedLessonsCount: fsProgress.filter((p) => p.completed).length,
+          quizAttemptsCount: fsQuizzes.length,
+          progressList: fsProgress,
+          quizAttempts: fsQuizzes,
+          ...(fsCreatedAt ? { createdAt: fsCreatedAt } : {}),
+          ...(fsUpdatedAt ? { updatedAt: fsUpdatedAt } : {}),
+          ...(fsLastLoginAt ? { lastLoginAt: fsLastLoginAt } : {}),
+          ...(fsLastActiveAt ? { lastActiveAt: fsLastActiveAt } : {}),
         });
       });
     } catch {
@@ -2907,20 +3248,22 @@ async function startServer() {
   app.post('/api/admin/students/password-only', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { fullName, classId = 'class-9', password, preferredLanguage = 'bn' } = req.body || {};
-      const cleanName = String(fullName || '').trim();
+      const cleanName = String(fullName || '').trim().replace(/\s+/g, ' ');
       const cleanPass = String(password || '').trim();
       if (!cleanName || !cleanPass || cleanPass.length < 4) {
         res.status(400).json({ error: 'Name and password (min 4 chars) are required.' });
         return;
       }
+      const nameKey = normalizeStudentName(cleanName);
       const store = loadStudentStore();
-      const passcodeKey = hashPasscodeKey(cleanPass);
-      if (Object.values(store).some((s) => s.passcodeKey === passcodeKey)) {
-        res.status(409).json({ error: 'This passcode is already assigned to another student.' });
+      if (Object.values(store).some((s) => normalizeStudentName(s.fullName) === nameKey)) {
+        res.status(409).json({ error: 'A student account with this exact name already exists.' });
         return;
       }
+      const passcodeKey = hashPasscodeKey(cleanPass);
       const uid = `stu_${crypto.randomBytes(8).toString('hex')}`;
       const studentId = `ASA-${crypto.randomInt(1000, 9999)}`;
+      const passwordHash = await bcrypt.hash(cleanPass, 10);
       const now = new Date().toISOString();
       const rec: StoredStudentRecord = {
         uid,
@@ -2933,9 +3276,11 @@ async function startServer() {
         accountStatus: 'active',
         dailyGoalMinutes: 45,
         passcodeKey,
-        passwordHash: await bcrypt.hash(cleanPass, 10),
+        passwordHash,
         createdAt: now,
         updatedAt: now,
+        lastLoginAt: now,
+        lastActiveAt: now,
         progressList: [],
         bookmarks: [],
         notes: [],
@@ -2951,8 +3296,27 @@ async function startServer() {
 
       try {
         await adminDb.collection('users').doc(uid).set({
-          ...sanitizeStudentProfile(rec),
+          uid: rec.uid,
+          studentId: rec.studentId,
+          fullName: rec.fullName,
+          classId: rec.classId,
+          preferredLanguage: rec.preferredLanguage,
+          preferredTheme: rec.preferredTheme,
+          role: rec.role,
+          accountStatus: rec.accountStatus,
+          dailyGoalMinutes: rec.dailyGoalMinutes,
           createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+          lastLoginAt: FieldValue.serverTimestamp(),
+          lastActiveAt: FieldValue.serverTimestamp(),
+        });
+        await adminDb.collection('authSecrets').doc(uid).set({
+          uid,
+          fullNameLower: nameKey,
+          passwordHash,
+          studentId,
+          failedAttempts: 0,
+          lockedUntil: null,
           updatedAt: FieldValue.serverTimestamp(),
         });
       } catch {

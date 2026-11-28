@@ -65,7 +65,7 @@ service cloud.firestore {
     // Validation Helpers
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'studentId', 'fullName', 'classId', 'preferredLanguage', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'studentId', 'fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'role', 'accountStatus', 'dailyGoalMinutes', 'streakDays', 'lastActiveDate', 'streakHistory', 'xp', 'likesCount', 'badges', 'trophies', 'activeBorder', 'unlockedBorders', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'studentId', 'fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'role', 'accountStatus', 'bannedAt', 'dailyGoalMinutes', 'streakDays', 'lastActiveDate', 'streakHistory', 'xp', 'likesCount', 'badges', 'trophies', 'activeBorder', 'unlockedBorders', 'createdAt', 'updatedAt', 'lastLoginAt', 'lastActiveAt'])
         && isValidId(data.uid)
         && isValidId(data.studentId)
         && isNonEmptyString(data.fullName, 120)
@@ -74,6 +74,7 @@ service cloud.firestore {
         && (!('preferredTheme' in data) || data.preferredTheme in ['light', 'dark'])
         && data.role in ['student', 'admin', 'owner']
         && data.accountStatus in ['active', 'suspended', 'banned']
+        && (!('bannedAt' in data) || isOptionalString(data.bannedAt, 64))
         && (!('dailyGoalMinutes' in data) || (data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 5 && data.dailyGoalMinutes <= 600))
         && (!('streakDays' in data) || (data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 3650))
         && (!('lastActiveDate' in data) || isOptionalString(data.lastActiveDate, 20))
@@ -85,7 +86,9 @@ service cloud.firestore {
         && (!('trophies' in data) || (data.trophies is list && data.trophies.size() <= 30 && (data.trophies.size() == 0 || data.trophies[0] is string)))
         && (!('unlockedBorders' in data) || (data.unlockedBorders is list && data.unlockedBorders.size() <= 20 && (data.unlockedBorders.size() == 0 || data.unlockedBorders[0] is string)))
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
+        && (!('lastActiveAt' in data) || data.lastActiveAt is timestamp);
     }
 
     function isValidUserPrivateInfo(data) {
@@ -417,7 +420,7 @@ service cloud.firestore {
             && existing().accountStatus != 'banned'
             && incoming().role == existing().role
             && incoming().accountStatus == existing().accountStatus
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'dailyGoalMinutes', 'activeBorder', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'dailyGoalMinutes', 'activeBorder', 'lastLoginAt', 'lastActiveAt', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(uid);
 
