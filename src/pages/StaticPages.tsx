@@ -36,7 +36,7 @@ export const AboutPage: React.FC = () => {
           ].map((item, idx) => (
             <ScrollReveal key={idx} variant="card" delay={idx * 65} className="h-full">
               <div className="h-full rounded-2xl border border-[#172554]/10 bg-white/80 p-5 transition-all duration-200 hover:-translate-y-0.5 dark:border-white/10 dark:bg-slate-800/70">
-                <h3 className="font-display text-sm font-bold text-[#172033] dark:text-white">{item.title}</h3>
+                <h2 className="font-display text-sm font-bold text-[#172033] dark:text-white">{item.title}</h2>
                 <p className="mt-1.5 text-xs leading-relaxed text-[#64748B] dark:text-slate-300">{item.desc}</p>
               </div>
             </ScrollReveal>

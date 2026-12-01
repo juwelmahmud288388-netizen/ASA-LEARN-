@@ -845,9 +845,9 @@ export const LandingPage: React.FC = () => {
                         {subjLessonsCount} {language === 'bn' ? 'ক্লাস' : 'classes'}
                       </span>
                     </div>
-                    <h2 className="font-display mt-3 text-base font-extrabold text-[#172033] group-hover:text-[#263B91] dark:text-white dark:group-hover:text-[#BFE8FF]">
+                    <h3 className="font-display mt-3 text-base font-extrabold text-[#172033] group-hover:text-[#263B91] dark:text-white dark:group-hover:text-[#BFE8FF]">
                       {language === 'bn' ? subj.titleBn : subj.title}
-                    </h2>
+                    </h3>
                     <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-400">
                       {language === 'bn' ? subj.title : subj.titleBn}
                     </p>
@@ -936,9 +936,9 @@ export const LandingPage: React.FC = () => {
                         </span>
                       </div>
 
-                      <h2 className="font-display mt-4 text-lg font-extrabold text-[#172033] transition-colors group-hover:text-[#263B91] dark:text-white dark:group-hover:text-[#BFE8FF]">
+                      <h3 className="font-display mt-4 text-lg font-extrabold text-[#172033] transition-colors group-hover:text-[#263B91] dark:text-white dark:group-hover:text-[#BFE8FF]">
                         {language === 'bn' ? cls.titleBn : cls.title}
-                      </h2>
+                      </h3>
                       <p className="mt-0.5 text-xs font-medium text-[#64748B] dark:text-slate-400">
                         {language === 'bn' ? cls.title : cls.titleBn}
                       </p>
@@ -1119,7 +1119,10 @@ export const LandingPage: React.FC = () => {
 
       {/* Dynamic Categories Strip */}
       {categories.length > 0 && (
-        <section className="mt-8">
+        <section className="mt-8" aria-labelledby="landing-categories-heading">
+          <h2 id="landing-categories-heading" className="sr-only">
+            {language === 'bn' ? 'পাঠ্যক্রম বিভাগসমূহ' : 'Learning Categories'}
+          </h2>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {categories.map((cat, idx) => {
               const Icon = getCategoryIcon(cat.icon);
@@ -1146,9 +1149,9 @@ export const LandingPage: React.FC = () => {
                       <Icon className="h-5 w-5" />
                     </div>
                     <div className="min-w-0">
-                      <h2 className="font-display text-sm font-bold text-[#172033] dark:text-white">
+                      <h3 className="font-display text-sm font-bold text-[#172033] dark:text-white">
                         {language === 'bn' ? cat.titleBn : cat.title}
-                      </h2>
+                      </h3>
                       <p className="mt-1 line-clamp-2 text-xs text-[#64748B] dark:text-slate-400">
                         {language === 'bn' ? cat.descriptionBn || cat.description : cat.description}
                       </p>
@@ -1243,6 +1246,135 @@ export const LandingPage: React.FC = () => {
           </section>
         </ScrollReveal>
       )}
+
+      {/* AEO & GEO Platform Overview + Frequently Asked Questions (FAQ) */}
+      <ScrollReveal variant="default" className="mt-10">
+        <section
+          aria-labelledby="landing-faq-heading"
+          className="glass-surface rounded-3xl p-6 sm:p-8"
+        >
+          <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+            {/* Concise Informative Overview for Search & Generative Engines */}
+            <div className="lg:col-span-5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
+                {language === 'bn' ? 'ASA LEARN পরিচিতি ও সাধারণ জিজ্ঞাসা' : 'About ASA LEARN & FAQ'}
+              </p>
+              <h2
+                id="landing-faq-heading"
+                className="font-display mt-1.5 text-xl font-extrabold text-[#172033] sm:text-2xl dark:text-white"
+              >
+                {language === 'bn'
+                  ? 'ASA LEARN সম্পর্কে এবং সাধারণ জিজ্ঞাসা'
+                  : 'Frequently Asked Questions about ASA LEARN'}
+              </h2>
+              <p className="mt-3 text-xs leading-relaxed text-[#64748B] sm:text-sm dark:text-slate-300">
+                {language === 'bn'
+                  ? 'ASA LEARN হলো ষষ্ঠ থেকে দশম শ্রেণির (NCTB) শিক্ষার্থীদের জন্য একটি সম্পূর্ণ ফ্রি অনলাইন শিক্ষা প্ল্যাটফর্ম। এখানে শ্রেণি ও বিষয়ভিত্তিক ইউটিউব ক্লাস (Basic to Pro ও One-Shot রিভিশন), অধ্যায়ভিত্তিক কুইজ, পিডিএফ নোট এবং বাংলা ও ইংরেজি ভাষায় AI পার্সোনাল টিউটর চ্যাটবট রয়েছে।'
+                  : 'ASA LEARN is a free online learning platform for NCTB Class 6 to Class 10 students. It organizes chapter-wise Basic to Pro and One-Shot YouTube classes, interactive quizzes, downloadable PDF notes, and a bilingual AI Personal Tutor chatbot in Bangla and English.'}
+              </p>
+
+              <div className="mt-5 space-y-2.5">
+                <div className="flex items-start gap-2.5 rounded-2xl border border-[#172554]/10 bg-white/75 p-3.5 dark:border-white/10 dark:bg-slate-900/50">
+                  <Video className="mt-0.5 h-4 w-4 shrink-0 text-[#263B91] dark:text-[#BFE8FF]" />
+                  <div>
+                    <h3 className="font-display text-xs font-bold text-[#172033] dark:text-white">
+                      {language === 'bn' ? 'শ্রেণি ও বিষয়ভিত্তিক ইউটিউব ক্লাস' : 'Class & Subject-Wise Video Classes'}
+                    </h3>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-[#64748B] dark:text-slate-400">
+                      {language === 'bn'
+                        ? '৬ষ্ঠ–১০ম শ্রেণির প্রতিটি অধ্যায়ের বেসিক থেকে প্রো ক্লাস ও পরীক্ষার আগে ওয়ান-শট রিভিশন।'
+                        : 'Basic to Pro lessons and One-Shot exam revisions tailored for Class 6 to Class 10.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-start gap-2.5 rounded-2xl border border-[#172554]/10 bg-white/75 p-3.5 dark:border-white/10 dark:bg-slate-900/50">
+                  <Bot className="mt-0.5 h-4 w-4 shrink-0 text-[#263B91] dark:text-[#BFE8FF]" />
+                  <div>
+                    <h3 className="font-display text-xs font-bold text-[#172033] dark:text-white">
+                      {language === 'bn' ? 'বাংলা ও ইংরেজি AI টিউটর ও কুইজ' : 'Bilingual AI Tutor & Interactive Quizzes'}
+                    </h3>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-[#64748B] dark:text-slate-400">
+                      {language === 'bn'
+                        ? 'তাৎক্ষণিক পাঠ্যবই সহায়তা, গণিত সমাধান, PDF প্রশ্নোত্তর এবং অধ্যায়ভিত্তিক কুইজ অনুশীলন।'
+                        : 'Instant textbook Q&A, step-by-step math help, PDF support, and chapter quizzes.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Semantic <details> FAQ Accordion (All Answers Always Crawlable in DOM) */}
+            <div className="space-y-2.5 lg:col-span-7">
+              {[
+                {
+                  q:
+                    language === 'bn'
+                      ? 'ASA LEARN কী?'
+                      : 'What is ASA LEARN?',
+                  a:
+                    language === 'bn'
+                      ? 'ASA LEARN হলো ষষ্ঠ থেকে দশম শ্রেণির (Class 6–10) শিক্ষার্থীদের জন্য একটি আধুনিক ও ফ্রি অনলাইন লার্নিং প্ল্যাটফর্ম, যেখানে শ্রেণি ও বিষয়ভিত্তিক ইউটিউব ক্লাস (Basic to Pro ও One-Shot), ইন্টারেক্টিভ কুইজ, পিডিএফ নোট এবং বাংলা ও ইংরেজি এআই টিউটর চ্যাটবট পাওয়া যায়।'
+                      : 'ASA LEARN is a modern, distraction-reduced free online learning platform for Class 6 to Class 10 students featuring class and subject-wise YouTube classes (Basic to Pro and One-Shot), interactive quizzes, PDF notes, and a bilingual AI Personal Tutor chatbot.',
+                },
+                {
+                  q:
+                    language === 'bn'
+                      ? 'ASA LEARN ব্যবহার করা কি সম্পূর্ণ ফ্রি?'
+                      : 'Is ASA LEARN completely free to use?',
+                  a:
+                    language === 'bn'
+                      ? 'হ্যাঁ, ASA LEARN সম্পূর্ণ ফ্রি। কোনো সাবস্ক্রিপশন ফি বা পেমেন্ট ছাড়াই শিক্ষার্থীরা সব শ্রেণির ভিডিও ক্লাস, অধ্যায়ভিত্তিক কুইজ, পিডিএফ রিসোর্স এবং এআই টিউটর ব্যবহার করতে পারেন।'
+                      : 'Yes, ASA LEARN is 100% free. Students can access all video classes, interactive chapter quizzes, downloadable PDF sheets, and the AI Personal Tutor without any subscription fees.',
+                },
+                {
+                  q:
+                    language === 'bn'
+                      ? 'এখানে কোন কোন শ্রেণি ও বিষয়ের ক্লাস এবং কুইজ পাওয়া যায়?'
+                      : 'Which classes, subjects, and quizzes are available?',
+                  a:
+                    language === 'bn'
+                      ? 'এখানে এনসিটিবি পাঠ্যক্রম অনুযায়ী ষষ্ঠ, সপ্তম, অষ্টম, নবম ও দশম শ্রেণির বাংলা, ইংরেজি, গণিত, সাধারণ বিজ্ঞান, পদার্থবিজ্ঞান, রসায়ন, জীববিজ্ঞান, আইসিটি, উচ্চতর গণিতসহ আবশ্যিক ও ঐচ্ছিক বিষয়ের ভিডিও ক্লাস ও কুইজ রয়েছে।'
+                      : 'ASA LEARN covers NCTB Class 6, 7, 8, 9, and 10 compulsory and optional subjects including Bangla, English, Mathematics, General Science, Physics, Chemistry, Biology, ICT, and Higher Mathematics with chapter-wise quizzes.',
+                },
+                {
+                  q:
+                    language === 'bn'
+                      ? 'ASA LEARN-এর AI পার্সোনাল টিউটর কীভাবে সাহায্য করে?'
+                      : 'How does the ASA LEARN AI Personal Tutor help students?',
+                  a:
+                    language === 'bn'
+                      ? 'AI পার্সোনাল টিউটর চ্যাটবট বাংলা ও ইংরেজি উভয় ভাষায় পাঠ্যবইয়ের প্রশ্নের সহজ ব্যাখ্যা দেয়, অঙ্ক ধাপে ধাপে সমাধান করে, আপলোড করা PDF থেকে উত্তর দেয় এবং প্রয়োজনীয় স্টাডি নোট খুঁজে দেয়।'
+                      : 'The bilingual AI Tutor explains textbook concepts in Bangla or English, solves math problems step-by-step, answers questions from uploaded PDFs, and links directly to matching study notes.',
+                },
+                {
+                  q:
+                    language === 'bn'
+                      ? 'শিক্ষার্থী প্রোফাইল খুলতে কি ইমেইল বা ফোন নম্বর লাগে?'
+                      : 'Do students need an email or phone number to create a profile?',
+                  a:
+                    language === 'bn'
+                      ? 'না, ইমেইল বা মোবাইল নম্বর ছাড়াই শিক্ষার্থীরা কেবল নিজের নাম, শ্রেণি ও পাসওয়ার্ড দিয়ে প্রোফাইল তৈরি করতে পারেন এবং দেখা ক্লাস, বুকমার্ক ও ব্যক্তিগত নোট সংরক্ষণ করতে পারেন।'
+                      : 'No. Students can create a persistent profile using only their Name, Class, and Password—no email or phone number is required—to save watched lessons, bookmarks, and notes.',
+                },
+              ].map((item, idx) => (
+                <details
+                  key={idx}
+                  open={idx === 0}
+                  className="group rounded-2xl border border-[#172554]/12 bg-white/80 px-4 py-3.5 transition-colors open:border-[#263B91]/30 open:bg-white dark:border-white/12 dark:bg-slate-900/60 dark:open:border-[#BFE8FF]/30 dark:open:bg-slate-900/90"
+                >
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-left text-xs font-bold text-[#172033] sm:text-sm dark:text-white [&::-webkit-details-marker]:hidden">
+                    <span>{item.q}</span>
+                    <ChevronDown className="h-4 w-4 shrink-0 text-[#263B91] transition-transform duration-200 group-open:rotate-180 dark:text-[#BFE8FF]" />
+                  </summary>
+                  <p className="mt-2.5 border-t border-[#172554]/8 pt-2.5 text-xs leading-relaxed text-[#64748B] dark:border-white/10 dark:text-slate-300">
+                    {item.a}
+                  </p>
+                </details>
+              ))}
+            </div>
+          </div>
+        </section>
+      </ScrollReveal>
         </div>
       </div>
 

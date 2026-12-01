@@ -50,7 +50,7 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/google[^/]*\.html$/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/google[^/]*\.html$/, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
           globIgnores: ['**/google*.html'],
           runtimeCaching: [
