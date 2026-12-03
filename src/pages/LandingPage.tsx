@@ -390,6 +390,9 @@ export const LandingPage: React.FC = () => {
           className="relative z-10 mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center px-5 pt-6 pb-4 text-center will-change-transform sm:px-8 lg:px-12"
         >
           <h1 className="font-display text-3xl font-extrabold leading-[1.2] tracking-tight text-[#F8FAFC] [text-shadow:0_2px_20px_rgba(10,25,47,0.95),0_1px_4px_rgba(15,37,68,0.9)] sm:text-5xl lg:text-[3.35rem] dark:text-[#BFE8FF] dark:[text-shadow:0_2px_22px_rgba(23,37,84,0.98),0_0_32px_rgba(38,59,145,0.55)] text-balance">
+            <span className="mb-2.5 block font-sans text-xs font-bold tracking-[0.2em] uppercase text-[#F8FAFC]/90 dark:text-[#BFE8FF]/90 sm:text-sm">
+              ASA LEARN · আশা লার্ন
+            </span>
             {language === 'bn'
               ? 'স্বাগতম! শিক্ষার্থী, অভিভাবক ও বন্ধুদের জানাই আন্তরিক শুভেচ্ছা'
               : 'Welcome! Warm Greetings to Students, Guardians & Friends'}
@@ -1257,20 +1260,22 @@ export const LandingPage: React.FC = () => {
             {/* Concise Informative Overview for Search & Generative Engines */}
             <div className="lg:col-span-5">
               <p className="text-xs font-semibold uppercase tracking-wider text-[#263B91] dark:text-[#BFE8FF]">
-                {language === 'bn' ? 'ASA LEARN পরিচিতি ও সাধারণ জিজ্ঞাসা' : 'About ASA LEARN & FAQ'}
+                {language === 'bn'
+                  ? 'ASA LEARN (আশা লার্ন) পরিচিতি ও সাধারণ জিজ্ঞাসা'
+                  : 'About ASA LEARN (আশা লার্ন) & FAQ'}
               </p>
               <h2
                 id="landing-faq-heading"
                 className="font-display mt-1.5 text-xl font-extrabold text-[#172033] sm:text-2xl dark:text-white"
               >
                 {language === 'bn'
-                  ? 'ASA LEARN সম্পর্কে এবং সাধারণ জিজ্ঞাসা'
-                  : 'Frequently Asked Questions about ASA LEARN'}
+                  ? 'ASA LEARN (আশা লার্ন) কী এবং সাধারণ জিজ্ঞাসা'
+                  : 'What is ASA LEARN (আশা লার্ন) & FAQ'}
               </h2>
               <p className="mt-3 text-xs leading-relaxed text-[#64748B] sm:text-sm dark:text-slate-300">
                 {language === 'bn'
-                  ? 'ASA LEARN হলো ষষ্ঠ থেকে দশম শ্রেণির (NCTB) শিক্ষার্থীদের জন্য একটি সম্পূর্ণ ফ্রি অনলাইন শিক্ষা প্ল্যাটফর্ম। এখানে শ্রেণি ও বিষয়ভিত্তিক ইউটিউব ক্লাস (Basic to Pro ও One-Shot রিভিশন), অধ্যায়ভিত্তিক কুইজ, পিডিএফ নোট এবং বাংলা ও ইংরেজি ভাষায় AI পার্সোনাল টিউটর চ্যাটবট রয়েছে।'
-                  : 'ASA LEARN is a free online learning platform for NCTB Class 6 to Class 10 students. It organizes chapter-wise Basic to Pro and One-Shot YouTube classes, interactive quizzes, downloadable PDF notes, and a bilingual AI Personal Tutor chatbot in Bangla and English.'}
+                  ? 'ASA LEARN (আশা লার্ন) হলো বাংলাদেশের ASA LEARN Education Team কর্তৃক নির্মিত ষষ্ঠ থেকে দশম শ্রেণির (NCTB) শিক্ষার্থীদের জন্য একটি সম্পূর্ণ ফ্রি অনলাইন শিক্ষা প্ল্যাটফর্ম। এখানে শ্রেণি ও বিষয়ভিত্তিক ইউটিউব ক্লাস (Basic to Pro ও One-Shot রিভিশন), অধ্যায়ভিত্তিক কুইজ, পিডিএফ নোট এবং বাংলা ও ইংরেজি AI পার্সোনাল টিউটর রয়েছে—যা স্কুল শিক্ষার্থী, SSC পরীক্ষার্থী, অভিভাবক ও শিক্ষকদের জন্য উপযোগী।'
+                  : 'ASA LEARN (আশা লার্ন) is a 100% free online educational platform built by the ASA LEARN Education Team for Bangladeshi NCTB Class 6–10 students, SSC candidates, parents, and teachers—combining Basic to Pro and One-Shot YouTube classes, chapter quizzes, PDF notes, and a bilingual Bangla-English AI Tutor.'}
               </p>
 
               <div className="mt-5 space-y-2.5">
@@ -1278,12 +1283,14 @@ export const LandingPage: React.FC = () => {
                   <Video className="mt-0.5 h-4 w-4 shrink-0 text-[#263B91] dark:text-[#BFE8FF]" />
                   <div>
                     <h3 className="font-display text-xs font-bold text-[#172033] dark:text-white">
-                      {language === 'bn' ? 'শ্রেণি ও বিষয়ভিত্তিক ইউটিউব ক্লাস' : 'Class & Subject-Wise Video Classes'}
+                      {language === 'bn'
+                        ? '৬ষ্ঠ–১০ম শ্রেণির ফ্রি ভিডিও ক্লাস ও কুইজ'
+                        : 'Free Class 6–10 Video Classes & Quizzes'}
                     </h3>
                     <p className="mt-0.5 text-[11px] leading-relaxed text-[#64748B] dark:text-slate-400">
                       {language === 'bn'
-                        ? '৬ষ্ঠ–১০ম শ্রেণির প্রতিটি অধ্যায়ের বেসিক থেকে প্রো ক্লাস ও পরীক্ষার আগে ওয়ান-শট রিভিশন।'
-                        : 'Basic to Pro lessons and One-Shot exam revisions tailored for Class 6 to Class 10.'}
+                        ? 'বাংলা, ইংরেজি, গণিত, বিজ্ঞান, পদার্থবিজ্ঞান, রসায়ন, জীববিজ্ঞান, আইসিটি ও উচ্চতর গণিতের Basic to Pro ক্লাস, One-Shot রিভিশন এবং MCQ অনুশীলন।'
+                        : 'NCTB Bangla, English, Math, Science, Physics, Chemistry, Biology, ICT & Higher Math Basic to Pro lessons, One-Shot revisions, and MCQs.'}
                     </p>
                   </div>
                 </div>
@@ -1291,12 +1298,14 @@ export const LandingPage: React.FC = () => {
                   <Bot className="mt-0.5 h-4 w-4 shrink-0 text-[#263B91] dark:text-[#BFE8FF]" />
                   <div>
                     <h3 className="font-display text-xs font-bold text-[#172033] dark:text-white">
-                      {language === 'bn' ? 'বাংলা ও ইংরেজি AI টিউটর ও কুইজ' : 'Bilingual AI Tutor & Interactive Quizzes'}
+                      {language === 'bn'
+                        ? 'বাংলা ও ইংরেজি AI টিউটর ও কারা উপকৃত হবেন'
+                        : 'Bilingual AI Tutor & Who Benefits'}
                     </h3>
                     <p className="mt-0.5 text-[11px] leading-relaxed text-[#64748B] dark:text-slate-400">
                       {language === 'bn'
-                        ? 'তাৎক্ষণিক পাঠ্যবই সহায়তা, গণিত সমাধান, PDF প্রশ্নোত্তর এবং অধ্যায়ভিত্তিক কুইজ অনুশীলন।'
-                        : 'Instant textbook Q&A, step-by-step math help, PDF support, and chapter quizzes.'}
+                        ? 'শিক্ষার্থী, SSC পরীক্ষার্থী, অভিভাবক ও শিক্ষকদের জন্য তাৎক্ষণিক গণিত সমাধান, PDF প্রশ্নোত্তর ও ১০০% ফ্রি স্টাডি নোট সহায়তা।'
+                        : 'Instant step-by-step math help, PDF Q&A, and free study support tailored for students, SSC candidates, parents, and teachers.'}
                     </p>
                   </div>
                 </div>
@@ -1309,12 +1318,32 @@ export const LandingPage: React.FC = () => {
                 {
                   q:
                     language === 'bn'
-                      ? 'ASA LEARN কী?'
-                      : 'What is ASA LEARN?',
+                      ? 'ASA LEARN (আশা লার্ন) কী?'
+                      : 'What is ASA LEARN (আশা লার্ন)?',
                   a:
                     language === 'bn'
-                      ? 'ASA LEARN হলো ষষ্ঠ থেকে দশম শ্রেণির (Class 6–10) শিক্ষার্থীদের জন্য একটি আধুনিক ও ফ্রি অনলাইন লার্নিং প্ল্যাটফর্ম, যেখানে শ্রেণি ও বিষয়ভিত্তিক ইউটিউব ক্লাস (Basic to Pro ও One-Shot), ইন্টারেক্টিভ কুইজ, পিডিএফ নোট এবং বাংলা ও ইংরেজি এআই টিউটর চ্যাটবট পাওয়া যায়।'
-                      : 'ASA LEARN is a modern, distraction-reduced free online learning platform for Class 6 to Class 10 students featuring class and subject-wise YouTube classes (Basic to Pro and One-Shot), interactive quizzes, PDF notes, and a bilingual AI Personal Tutor chatbot.',
+                      ? 'ASA LEARN (আশা লার্ন) হলো বাংলাদেশের ষষ্ঠ থেকে দশম শ্রেণির (Class 6–10) শিক্ষার্থীদের জন্য একটি সম্পূর্ণ ফ্রি ও আধুনিক অনলাইন লার্নিং প্ল্যাটফর্ম। এখানে শ্রেণি ও বিষয়ভিত্তিক ইউটিউব ক্লাস (Basic to Pro ও One-Shot), অধ্যায়ভিত্তিক ইন্টারেক্টিভ কুইজ, পিডিএফ নোট এবং বাংলা ও ইংরেজি AI পার্সোনাল টিউটর চ্যাটবট পাওয়া যায়।'
+                      : 'ASA LEARN (আশা লার্ন) is a 100% free, modern online learning platform for Class 6 to Class 10 students in Bangladesh featuring class and subject-wise YouTube classes (Basic to Pro and One-Shot), interactive chapter quizzes, PDF notes, and a bilingual AI Personal Tutor chatbot.',
+                },
+                {
+                  q:
+                    language === 'bn'
+                      ? 'ASA LEARN (আশা লার্ন) কারা তৈরি করেছে এবং এর লক্ষ্য কী?'
+                      : 'Who created ASA LEARN (আশা লার্ন) and what is its mission?',
+                  a:
+                    language === 'bn'
+                      ? 'ASA LEARN (আশা লার্ন) তৈরি করেছে বাংলাদেশের শিক্ষার্থী-বান্ধব এড-টেক উদ্যোগ ASA LEARN Education Team। দেশের প্রতিটি প্রান্তের শিক্ষার্থীরা যাতে কোনো সাবস্ক্রিপশন ফি বা বিজ্ঞাপনের ঝামেলা ছাড়াই পাঠ্যবইভিত্তিক মানসম্মত ডিজিটাল শিক্ষা ও এআই সহায়তা পায়, সেটিই এর মূল লক্ষ্য।'
+                      : 'ASA LEARN (আশা লার্ন) was created by the ASA LEARN Education Team, an educational technology initiative in Bangladesh dedicated to giving students free, distraction-free access to NCTB lessons, quizzes, and AI tutoring.',
+                },
+                {
+                  q:
+                    language === 'bn'
+                      ? 'এখানে কোন কোন শ্রেণি ও বিষয়ের ক্লাস, কুইজ ও AI টিউটর পাওয়া যায়?'
+                      : 'Which classes, subjects, quizzes, and AI Tutor features are available?',
+                  a:
+                    language === 'bn'
+                      ? 'এখানে এনসিটিবি (NCTB) পাঠ্যক্রম অনুযায়ী ষষ্ঠ, সপ্তম, অষ্টম, নবম ও দশম শ্রেণির বাংলা, ইংরেজি, গণিত, সাধারণ বিজ্ঞান, পদার্থবিজ্ঞান, রসায়ন, জীববিজ্ঞান, আইসিটি, উচ্চতর গণিত ও অন্যান্য আবশ্যিক ও ঐচ্ছিক বিষয়ের Basic to Pro ও One-Shot ক্লাস, অধ্যায়ভিত্তিক কুইজ, PDF নোট এবং বাংলা ও ইংরেজি AI পার্সোনাল টিউটর পাওয়া যায়।'
+                      : 'It covers NCTB Class 6, 7, 8, 9, and 10 compulsory and optional subjects—Bangla, English, Mathematics, General Science, Physics, Chemistry, Biology, ICT, and Higher Mathematics—with Basic to Pro & One-Shot classes, chapter quizzes, PDF sheets, and a bilingual AI Tutor.',
                 },
                 {
                   q:
@@ -1323,28 +1352,18 @@ export const LandingPage: React.FC = () => {
                       : 'Is ASA LEARN completely free to use?',
                   a:
                     language === 'bn'
-                      ? 'হ্যাঁ, ASA LEARN সম্পূর্ণ ফ্রি। কোনো সাবস্ক্রিপশন ফি বা পেমেন্ট ছাড়াই শিক্ষার্থীরা সব শ্রেণির ভিডিও ক্লাস, অধ্যায়ভিত্তিক কুইজ, পিডিএফ রিসোর্স এবং এআই টিউটর ব্যবহার করতে পারেন।'
-                      : 'Yes, ASA LEARN is 100% free. Students can access all video classes, interactive chapter quizzes, downloadable PDF sheets, and the AI Personal Tutor without any subscription fees.',
+                      ? 'হ্যাঁ, ASA LEARN (আশা লার্ন) ১০০% ফ্রি। কোনো পেমেন্ট বা সাবস্ক্রিপশন ছাড়াই সব শ্রেণির ভিডিও ক্লাস, অধ্যায়ভিত্তিক কুইজ, পিডিএফ নোট এবং এআই টিউটর ব্যবহার করা যায়।'
+                      : 'Yes, ASA LEARN (আশা লার্ন) is 100% free. Students can access every video class, chapter quiz, PDF resource, and AI Personal Tutor feature with zero subscription fees.',
                 },
                 {
                   q:
                     language === 'bn'
-                      ? 'এখানে কোন কোন শ্রেণি ও বিষয়ের ক্লাস এবং কুইজ পাওয়া যায়?'
-                      : 'Which classes, subjects, and quizzes are available?',
+                      ? 'ASA LEARN (আশা লার্ন) থেকে কারা উপকৃত হবে?'
+                      : 'Who benefits from ASA LEARN (আশা লার্ন)?',
                   a:
                     language === 'bn'
-                      ? 'এখানে এনসিটিবি পাঠ্যক্রম অনুযায়ী ষষ্ঠ, সপ্তম, অষ্টম, নবম ও দশম শ্রেণির বাংলা, ইংরেজি, গণিত, সাধারণ বিজ্ঞান, পদার্থবিজ্ঞান, রসায়ন, জীববিজ্ঞান, আইসিটি, উচ্চতর গণিতসহ আবশ্যিক ও ঐচ্ছিক বিষয়ের ভিডিও ক্লাস ও কুইজ রয়েছে।'
-                      : 'ASA LEARN covers NCTB Class 6, 7, 8, 9, and 10 compulsory and optional subjects including Bangla, English, Mathematics, General Science, Physics, Chemistry, Biology, ICT, and Higher Mathematics with chapter-wise quizzes.',
-                },
-                {
-                  q:
-                    language === 'bn'
-                      ? 'ASA LEARN-এর AI পার্সোনাল টিউটর কীভাবে সাহায্য করে?'
-                      : 'How does the ASA LEARN AI Personal Tutor help students?',
-                  a:
-                    language === 'bn'
-                      ? 'AI পার্সোনাল টিউটর চ্যাটবট বাংলা ও ইংরেজি উভয় ভাষায় পাঠ্যবইয়ের প্রশ্নের সহজ ব্যাখ্যা দেয়, অঙ্ক ধাপে ধাপে সমাধান করে, আপলোড করা PDF থেকে উত্তর দেয় এবং প্রয়োজনীয় স্টাডি নোট খুঁজে দেয়।'
-                      : 'The bilingual AI Tutor explains textbook concepts in Bangla or English, solves math problems step-by-step, answers questions from uploaded PDFs, and links directly to matching study notes.',
+                      ? 'ষষ্ঠ থেকে দশম শ্রেণির (Class 6–10) স্কুল শিক্ষার্থী, এসএসসি (SSC) পরীক্ষার্থী, ঘরে বসে সন্তানের পড়াশোনা পর্যবেক্ষণ করতে চাওয়া অভিভাবক এবং শিক্ষকবৃন্দ সরাসরি ASA LEARN থেকে উপকৃত হবেন।'
+                      : 'Class 6 to Class 10 school students, SSC exam candidates, parents supporting home study, and teachers seeking structured bilingual lessons and chapter practice benefit directly from ASA LEARN.',
                 },
                 {
                   q:

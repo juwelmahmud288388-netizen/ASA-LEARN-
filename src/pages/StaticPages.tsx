@@ -9,14 +9,14 @@ export const AboutPage: React.FC = () => {
   return (
     <div className="mx-auto max-w-[1040px] px-4 py-12 sm:px-6">
       <div className="glass-surface rounded-3xl p-8 sm:p-10">
-        <p className="text-xs font-semibold text-[#263B91] dark:text-[#BFE8FF]">ASA,LEARN</p>
+        <p className="text-xs font-semibold text-[#263B91] dark:text-[#BFE8FF]">ASA LEARN (আশা লার্ন)</p>
         <h1 className="font-display mt-2 text-3xl font-bold text-[#172033] dark:text-white">
-          {t(language, 'footerAbout')}
+          {language === 'bn' ? 'ASA LEARN (আশা লার্ন) সম্পর্কে' : 'About ASA LEARN (আশা লার্ন)'}
         </h1>
         <p className="mt-4 text-base leading-relaxed text-[#64748B] dark:text-slate-300">
           {language === 'bn'
-            ? 'ASA,LEARN ষষ্ঠ থেকে দশম শ্রেণির শিক্ষার্থীদের জন্য নির্মিত একটি আধুনিক ও মনোযোগ-বান্ধব ই-লার্নিং প্ল্যাটফর্ম। অধ্যায়ভিত্তিক বেসিক থেকে প্রো ক্লাস, পরীক্ষার আগে ওয়ান-শট রিভিশন, ইন্টারেক্টিভ এমসিকিউ এবং বাংলা ও ইংরেজি ভাষায় এআই পার্সোনাল টিউটরের সমন্বয়ে শিক্ষার্থীদের শেখার যাত্রাকে সহজ ও ফলপ্রসূ করাই আমাদের লক্ষ্য।'
-            : 'ASA,LEARN is a calm, distraction-reduced educational resource hub built for Class 6 to Class 10 students. By uniting chapter-wise Basic to Pro video classes, focused One-Shot exam revisions, interactive MCQs, personal study notepads, and a bilingual AI Personal Tutor, students learn at their own pace with total clarity.'}
+            ? 'ASA LEARN (আশা লার্ন) হলো বাংলাদেশের ASA LEARN Education Team নির্মিত ষষ্ঠ থেকে দশম শ্রেণির (Class 6–10 NCTB) শিক্ষার্থীদের জন্য একটি সম্পূর্ণ ফ্রি ও মনোযোগ-বান্ধব ই-লার্নিং প্ল্যাটফর্ম। অধ্যায়ভিত্তিক বেসিক থেকে প্রো (Basic to Pro) ক্লাস, পরীক্ষার আগে ওয়ান-শট রিভিশন, ইন্টারেক্টিভ এমসিকিউ কুইজ, পিডিএফ নোট এবং বাংলা ও ইংরেজি AI পার্সোনাল টিউটরের সমন্বয়ে স্কুল শিক্ষার্থী, SSC পরীক্ষার্থী, অভিভাবক ও শিক্ষকদের শেখার যাত্রাকে সহজ ও ফলপ্রসূ করাই আমাদের লক্ষ্য।'
+            : 'ASA LEARN (আশা লার্ন) is a 100% free, distraction-reduced educational resource hub built by the ASA LEARN Education Team in Bangladesh for Class 6 to Class 10 (NCTB) students, SSC candidates, parents, and teachers. By uniting chapter-wise Basic to Pro video classes, focused One-Shot exam revisions, interactive MCQs, PDF study sheets, personal digital notepads, and a bilingual AI Personal Tutor, students learn at their own pace with total clarity.'}
         </p>
 
         <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-3">

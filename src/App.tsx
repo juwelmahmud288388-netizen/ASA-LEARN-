@@ -86,6 +86,32 @@ const AppShell: React.FC = () => {
   }, []);
 
   const cleanRoute = route.split('?')[0] || '/';
+
+  useEffect(() => {
+    const siteBase = 'https://asa-learn-w.vercel.app';
+    const routeTitles: Record<string, string> = {
+      '/': 'ASA LEARN (আশা লার্ন) — Free Online Classes, Quizzes & AI Tutor',
+      '/classes': 'Class 6–10 Subjects & Lessons | ASA LEARN (আশা লার্ন)',
+      '/features': 'Platform Features & AI Tutor | ASA LEARN (আশা লার্ন)',
+      '/about': 'About ASA LEARN (আশা লার্ন) — Free NCTB Learning Hub',
+      '/privacy': 'Privacy Policy | ASA LEARN (আশা লার্ন)',
+      '/terms': 'Terms & Conditions | ASA LEARN (আশা লার্ন)',
+    };
+    const nextTitle =
+      routeTitles[cleanRoute] ||
+      (cleanRoute.startsWith('/classes/')
+        ? 'Class Subjects & Chapters | ASA LEARN (আশা লার্ন)'
+        : cleanRoute.startsWith('/lesson/')
+          ? 'Video Lesson & Quiz | ASA LEARN (আশা লার্ন)'
+          : 'ASA LEARN (আশা লার্ন) — Free Online Classes, Quizzes & AI Tutor');
+
+    document.title = nextTitle;
+    const canonicalLink = document.querySelector('link[rel="canonical"]');
+    if (canonicalLink) {
+      const normalizedPath = cleanRoute === '' ? '/' : cleanRoute;
+      canonicalLink.setAttribute('href', `${siteBase}${normalizedPath}`);
+    }
+  }, [cleanRoute]);
   const isAdminRoute = cleanRoute === '/admin';
   const showSplash = !failsafeDone && (!videoDone || authLoading || curriculumLoading);
 
