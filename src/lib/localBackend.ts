@@ -110,12 +110,14 @@ export function localListStudentNotifications(): StudentSignupNotification[] {
 
 export function localRecordStudentNotification(profile: UserProfile, source = 'student_registration'): void {
   const existing = localListStudentNotifications();
+  if (existing.some((n) => n.studentUid === profile.uid)) return;
   const notif: StudentSignupNotification = {
-    notifId: createClientId('stunotif'),
+    notifId: `notif_${profile.uid}`,
     studentUid: profile.uid,
     studentId: profile.studentId,
     fullName: profile.fullName,
     classId: profile.classId,
+    ...(profile.email ? { email: profile.email } : {}),
     source,
     read: false,
     createdAt: new Date().toISOString(),
@@ -148,10 +150,16 @@ export async function localMirrorStudentState(
 ): Promise<void> {
   if (!payload.profile?.uid) return;
   const map = loadStudentsMap();
+  const isLegacyPasscodeProfile = !payload.profile.authProvider || payload.profile.authProvider === 'passcode';
   const targetNameKey = normalizeStudentName(payload.profile.fullName);
-  if (targetNameKey) {
+  if (isLegacyPasscodeProfile && targetNameKey) {
     for (const [uidKey, entry] of Object.entries(map)) {
-      if (uidKey !== payload.profile.uid && normalizeStudentName(entry.profile?.fullName || '') === targetNameKey) {
+      const entryIsPasscode = !entry.profile?.authProvider || entry.profile.authProvider === 'passcode';
+      if (
+        uidKey !== payload.profile.uid &&
+        entryIsPasscode &&
+        normalizeStudentName(entry.profile?.fullName || '') === targetNameKey
+      ) {
         delete map[uidKey];
       }
     }

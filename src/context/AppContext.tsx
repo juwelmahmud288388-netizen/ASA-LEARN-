@@ -1,9 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithCustomToken,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
@@ -22,6 +26,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  appleProvider,
   auth,
   db,
   googleProvider,
@@ -43,6 +48,7 @@ import {
   localMirrorStudentState,
   localRecordProgress,
   localRecordQuizAttempt,
+  localRecordStudentNotification,
   localSaveNote,
   localSyncStudentAccountStatus,
   localToggleBookmark,
@@ -56,6 +62,7 @@ import type {
   AiConversation,
   Announcement,
   AppSettings,
+  AuthProviderType,
   BookmarkItem,
   CategoryItem,
   ChapterItem,
@@ -175,6 +182,23 @@ interface AppContextValue {
     password: string;
   }) => Promise<{ profile: UserProfile }>;
   unlockStudentProfile: (fullName: string, password: string) => Promise<{ profile: UserProfile }>;
+  signInStudentWithGoogle: (overrides?: {
+    classId?: string;
+    preferredLanguage?: Language;
+  }) => Promise<{ profile: UserProfile }>;
+  signUpStudentWithEmail: (payload: {
+    fullName: string;
+    email: string;
+    password: string;
+    classId: string;
+    preferredLanguage: Language;
+  }) => Promise<{ profile: UserProfile }>;
+  signInStudentWithEmail: (email: string, password: string) => Promise<{ profile: UserProfile }>;
+  sendStudentPasswordReset: (email: string) => Promise<void>;
+  signInStudentWithApple: (overrides?: {
+    classId?: string;
+    preferredLanguage?: Language;
+  }) => Promise<{ profile: UserProfile }>;
   loginAdminWithPassword: (password: string) => Promise<void>;
   logoutAdmin: () => Promise<void>;
   changeAdminPassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -330,6 +354,583 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false);
+
+  const suppressAuthStateHydrationRef = useRef(false);
+  const inFlightFirebaseSyncRef = useRef<Map<string, Promise<{ profile: UserProfile }>>>(new Map());
+
+  const toSafeFirestoreId = (val: unknown, fallback: string) => {
+    const cleaned = String(val || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '_');
+    return (cleaned || fallback).slice(0, 128);
+  };
+
+  const toIsoSafe = (val: unknown): string => {
+    if (!val) return '';
+    if (typeof val === 'string') return val;
+    if (typeof val === 'number') return new Date(val).toISOString();
+    if (typeof val === 'object' && val !== null) {
+      const obj = val as { toDate?: () => Date; seconds?: number; _seconds?: number };
+      if (typeof obj.toDate === 'function') return obj.toDate().toISOString();
+      const sec = obj.seconds ?? obj._seconds;
+      if (typeof sec === 'number') return new Date(sec * 1000).toISOString();
+    }
+    return '';
+  };
+
+  const inferAuthProvider = (fbUser: FirebaseUser): AuthProviderType => {
+    const pid = fbUser.providerData?.[0]?.providerId || '';
+    if (pid === 'google.com') return 'google';
+    if (pid === 'apple.com') return 'apple';
+    if (pid === 'password') return 'password';
+    if (pid === 'phone') return 'phone';
+    return 'passcode';
+  };
+
+  const mapFirebaseAuthError = useCallback(
+    (
+      err: unknown,
+      mode?: 'google' | 'apple' | 'email-signup' | 'email-signin' | 'reset'
+    ): Error => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+
+      if (code === 'auth/email-already-in-use') {
+        return new Error(
+          language === 'bn'
+            ? 'এই ইমেইল দিয়ে ইতিমধ্যেই একটি অ্যাকাউন্ট তৈরি করা আছে। অনুগ্রহ করে সাইন ইন করুন।'
+            : 'An account with this email already exists. Please sign in instead.'
+        );
+      }
+      if (
+        code === 'auth/wrong-password' ||
+        code === 'auth/invalid-credential' ||
+        code === 'auth/invalid-login-credentials'
+      ) {
+        if (mode === 'apple') {
+          return new Error(
+            language === 'bn'
+              ? 'Apple সাইন-ইন কনফিগারেশন এখনো সম্পন্ন হয়নি। অনুগ্রহ করে Google বা Email ও Password দিয়ে সাইন ইন করুন।'
+              : 'Apple Sign-In configuration is pending. Please continue with Google or Email & Password.'
+          );
+        }
+        return new Error(
+          language === 'bn'
+            ? 'ইমেইল বা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে আবার চেষ্টা করুন।'
+            : 'Invalid email or password. Please check your credentials and try again.'
+        );
+      }
+      if (code === 'auth/user-not-found') {
+        return new Error(
+          language === 'bn'
+            ? 'এই ইমেইলে কোনো শিক্ষার্থী অ্যাকাউন্ট পাওয়া যায়নি। নতুন অ্যাকাউন্ট তৈরি করুন।'
+            : 'No account found with this email address. Please sign up first.'
+        );
+      }
+      if (code === 'auth/weak-password') {
+        return new Error(
+          language === 'bn'
+            ? 'পাসওয়ার্ডটি অত্যন্ত দুর্বল। অনুগ্রহ করে কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।'
+            : 'Password is too weak. Please use at least 6 characters.'
+        );
+      }
+      if (code === 'auth/invalid-email') {
+        return new Error(
+          language === 'bn'
+            ? 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা লিখুন।'
+            : 'Please enter a valid email address.'
+        );
+      }
+      if (code === 'auth/too-many-requests') {
+        return new Error(
+          language === 'bn'
+            ? 'অনেকবার চেষ্টা করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'
+            : 'Too many failed attempts. Please wait a moment and try again.'
+        );
+      }
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return new Error(
+          language === 'bn'
+            ? 'সাইন-ইন পপআপটি বন্ধ হয়ে গেছে। আবার চেষ্টা করুন।'
+            : 'Sign-in window was closed before completing authentication.'
+        );
+      }
+      if (code === 'auth/popup-blocked') {
+        return new Error(
+          language === 'bn'
+            ? 'ব্রাউজার পপআপ ব্লক করেছে। অনুগ্রহ করে পপআপ অনুমতি দিয়ে আবার চেষ্টা করুন।'
+            : 'Sign-in popup was blocked by your browser. Please allow popups and try again.'
+        );
+      }
+      if (code === 'auth/account-exists-with-different-credential') {
+        return new Error(
+          language === 'bn'
+            ? 'এই ইমেইলে অন্য সাইন-ইন পদ্ধতিতে অ্যাকাউন্ট রয়েছে। সেই পদ্ধতিতে লগইন করুন।'
+            : 'An account already exists with this email using a different sign-in method.'
+        );
+      }
+      if (
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/unauthorized-domain' ||
+        code === 'auth/invalid-oauth-client-id' ||
+        code === 'auth/configuration-not-found' ||
+        code === 'auth/missing-or-invalid-nonce'
+      ) {
+        if (mode === 'apple') {
+          return new Error(
+            language === 'bn'
+              ? 'Apple সাইন-ইন এখনো Firebase Console-এ সক্রিয় করা হয়নি। এখনই Google বা Email ও Password দিয়ে লগইন করতে পারবেন।'
+              : 'Apple Sign-In is awaiting Apple Developer / Firebase Console setup. You can sign in right now using Google or Email & Password.'
+          );
+        }
+        return new Error(
+          language === 'bn'
+            ? 'এই সাইন-ইন পদ্ধতিটি এখনো Firebase-এ সক্রিয় করা হয়নি। Google সাইন-ইন ব্যবহার করুন।'
+            : 'This sign-in provider is not yet enabled in Firebase Console. Please try Google Sign-In.'
+        );
+      }
+      if (code === 'auth/network-request-failed') {
+        return new Error(
+          language === 'bn'
+            ? 'ইন্টারনেট সংযোগ ব্যর্থ হয়েছে। সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।'
+            : 'Network error. Please check your internet connection and try again.'
+        );
+      }
+      if (rawMsg && !rawMsg.startsWith('Firebase:')) {
+        return err instanceof Error ? err : new Error(rawMsg);
+      }
+      if (mode === 'apple') {
+        return new Error(
+          language === 'bn'
+            ? 'Apple সাইন-ইন এই মুহূর্তে উপলব্ধ নয়। অনুগ্রহ করে Google বা Email ও Password দিয়ে লগইন করুন।'
+            : 'Apple Sign-In is currently unavailable while Apple provider configuration is pending. Please use Google or Email & Password.'
+        );
+      }
+      return new Error(
+        language === 'bn'
+          ? 'সাইন-ইন সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+          : rawMsg || 'Authentication failed. Please try again.'
+      );
+    },
+    [language]
+  );
+
+  const applyHydratedStudentBundle = useCallback(
+    (
+      bundle: {
+        profile: UserProfile;
+        progressList: StudentProgress[];
+        bookmarks: BookmarkItem[];
+        notes: StudentNote[];
+        quizAttempts: QuizAttempt[];
+      },
+      rawPassword?: string
+    ) => {
+      setIsBannedStudent(false);
+      setUserProfile(bundle.profile);
+      setProgressList(bundle.progressList);
+      setBookmarks(bundle.bookmarks);
+      setNotes(bundle.notes);
+      setQuizAttempts(bundle.quizAttempts);
+      void localMirrorStudentState(bundle, rawPassword);
+      if (bundle.profile?.classId) {
+        const isSenior = bundle.profile.classId === 'class-9' || bundle.profile.classId === 'class-10';
+        setOnboardingPrefs((prev) => {
+          const next: OnboardingPreferences = {
+            fullName: bundle.profile.fullName || prev?.fullName || '',
+            classId: bundle.profile.classId,
+            preferredGroup: isSenior ? (prev?.preferredGroup ?? preferredGroup ?? null) : null,
+          };
+          try {
+            localStorage.setItem(ONBOARDING_PREFS_STORAGE_KEY, JSON.stringify(next));
+            localStorage.setItem(ONBOARDING_DONE_STORAGE_KEY, '1');
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        setOnboardingDone(true);
+        if (!isSenior) {
+          setPreferredGroupState(null);
+          try {
+            localStorage.removeItem(PREFERRED_GROUP_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (bundle.profile?.preferredLanguage) {
+        setLanguageState(bundle.profile.preferredLanguage);
+        localStorage.setItem('asa_lang', bundle.profile.preferredLanguage);
+        localStorage.setItem('asa_lang_chosen', '1');
+      }
+      if (bundle.profile?.preferredTheme) {
+        setThemeState(bundle.profile.preferredTheme);
+      }
+    },
+    [preferredGroup]
+  );
+
+  const syncFirebaseStudentSession = useCallback(
+    async (
+      fbUser: FirebaseUser,
+      authProvider: AuthProviderType,
+      overrides?: { fullName?: string; classId?: string; preferredLanguage?: Language }
+    ): Promise<{ profile: UserProfile }> => {
+      const existingPromise = inFlightFirebaseSyncRef.current.get(fbUser.uid);
+      if (existingPromise) {
+        return existingPromise;
+      }
+
+      const task = (async (): Promise<{ profile: UserProfile }> => {
+        const bannedErrorMsg =
+          language === 'bn'
+            ? 'অ্যাডমিন কর্তৃক আপনার অ্যাকাউন্টটি ব্যান করা হয়েছে এবং আপনি ASA,LEARN ব্যবহার করতে পারবেন না।'
+            : 'Your account has been banned by an administrator and cannot access ASA,LEARN.';
+
+        const userRef = doc(db, 'users', fbUser.uid);
+        let existingSnapData: Record<string, unknown> | null = null;
+        try {
+          const userSnap = await getDoc(userRef);
+          if (userSnap.exists()) {
+            existingSnapData = userSnap.data() as Record<string, unknown>;
+          }
+        } catch {
+          // Proceed with server/local fallback if Firestore read fails transiently
+        }
+
+        if (existingSnapData?.accountStatus === 'banned') {
+          localSyncStudentAccountStatus(fbUser.uid, 'banned');
+          localLogoutStudent();
+          try {
+            sessionStorage.removeItem(STUDENT_TOKEN_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+          await signOut(auth).catch(() => {});
+          setUserProfile(null);
+          setIsBannedStudent(true);
+          throw new Error(bannedErrorMsg);
+        }
+
+        if (existingSnapData?.accountStatus === 'suspended') {
+          localSyncStudentAccountStatus(fbUser.uid, 'suspended');
+          localLogoutStudent();
+          await signOut(auth).catch(() => {});
+          setUserProfile(null);
+          throw new Error(
+            language === 'bn'
+              ? 'এই শিক্ষার্থী অ্যাকাউন্টটি সাময়িকভাবে স্থগিত করা হয়েছে।'
+              : 'This student account has been suspended by an administrator.'
+          );
+        }
+
+        let serverBundle: {
+          profile?: UserProfile;
+          studentToken?: string;
+          banned?: boolean;
+          progressList?: StudentProgress[];
+          bookmarks?: BookmarkItem[];
+          notes?: StudentNote[];
+          quizAttempts?: QuizAttempt[];
+        } | null = null;
+
+        try {
+          const idToken = await fbUser.getIdToken();
+          const serverRes = await safeJsonFetch<{
+            profile?: UserProfile;
+            studentToken?: string;
+            banned?: boolean;
+            progressList?: StudentProgress[];
+            bookmarks?: BookmarkItem[];
+            notes?: StudentNote[];
+            quizAttempts?: QuizAttempt[];
+            error?: string;
+          }>('/api/student/firebase-sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            credentials: 'include',
+            body: JSON.stringify({
+              authProvider,
+              ...(overrides?.fullName ? { fullName: overrides.fullName } : {}),
+              ...(overrides?.classId ? { classId: overrides.classId } : {}),
+              ...(overrides?.preferredLanguage ? { preferredLanguage: overrides.preferredLanguage } : {}),
+            }),
+          });
+
+          if (serverRes.status === 403 && serverRes.data?.banned) {
+            localSyncStudentAccountStatus(fbUser.uid, 'banned');
+            localLogoutStudent();
+            try {
+              sessionStorage.removeItem(STUDENT_TOKEN_STORAGE_KEY);
+            } catch {
+              // ignore
+            }
+            await signOut(auth).catch(() => {});
+            setUserProfile(null);
+            setIsBannedStudent(true);
+            throw new Error(bannedErrorMsg);
+          }
+
+          if (serverRes.ok && serverRes.data?.profile) {
+            serverBundle = serverRes.data;
+            if (serverRes.data.studentToken) {
+              try {
+                sessionStorage.setItem(STUDENT_TOKEN_STORAGE_KEY, String(serverRes.data.studentToken));
+              } catch {
+                // ignore
+              }
+            }
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message === bannedErrorMsg) {
+            throw err;
+          }
+          // Non-blocking fallback when /api/student/firebase-sync is not hosted (e.g. static Vercel)
+        }
+
+        const emailVal = (fbUser.email || '').trim().slice(0, 200);
+        const nowIso = new Date().toISOString();
+        let resolvedProfile: UserProfile;
+        let fsProgress: StudentProgress[] = [];
+        let fsBookmarks: BookmarkItem[] = [];
+        let fsNotes: StudentNote[] = [];
+        let fsQuizzes: QuizAttempt[] = [];
+
+        if (existingSnapData) {
+          const resolvedEmail = String(existingSnapData.email || emailVal || '').trim();
+          const resolvedProvider = (existingSnapData.authProvider as AuthProviderType) || authProvider;
+          resolvedProfile = {
+            uid: String(existingSnapData.uid || fbUser.uid),
+            studentId: String(existingSnapData.studentId || serverBundle?.profile?.studentId || fbUser.uid),
+            fullName: String(existingSnapData.fullName || fbUser.displayName || 'Student'),
+            classId: String(existingSnapData.classId || serverBundle?.profile?.classId || 'class-9'),
+            preferredLanguage: existingSnapData.preferredLanguage === 'bn' ? 'bn' : 'en',
+            preferredTheme: existingSnapData.preferredTheme === 'dark' ? 'dark' : 'light',
+            role: 'student',
+            accountStatus: 'active',
+            dailyGoalMinutes: Number(existingSnapData.dailyGoalMinutes ?? 45),
+            ...(resolvedEmail ? { email: resolvedEmail } : {}),
+            authProvider: resolvedProvider,
+            createdAt: toIsoSafe(existingSnapData.createdAt) || nowIso,
+            updatedAt: nowIso,
+            lastLoginAt: nowIso,
+            lastActiveAt: nowIso,
+          };
+
+          // Update login & activity timestamps without altering classId, studentId, createdAt, role, or accountStatus
+          try {
+            await updateDoc(userRef, {
+              lastLoginAt: serverTimestamp(),
+              lastActiveAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+              ...(emailVal && !existingSnapData.email ? { email: emailVal } : {}),
+              ...(!existingSnapData.authProvider ? { authProvider } : {}),
+            });
+          } catch {
+            // Non-blocking
+          }
+
+          const [progSnap, bmSnap, noteSnap, quizSnap] = await Promise.all([
+            getDocs(query(collection(db, 'studentProgress'), where('studentId', '==', fbUser.uid))).catch(() => null),
+            getDocs(query(collection(db, 'bookmarks'), where('studentId', '==', fbUser.uid))).catch(() => null),
+            getDocs(query(collection(db, 'studentNotes'), where('studentId', '==', fbUser.uid))).catch(() => null),
+            getDocs(query(collection(db, 'quizAttempts'), where('studentId', '==', fbUser.uid))).catch(() => null),
+          ]);
+
+          fsProgress = progSnap
+            ? progSnap.docs.map((p) => {
+                const pd = p.data() as Record<string, unknown>;
+                return {
+                  ...(pd as unknown as StudentProgress),
+                  lastViewedAt: toIsoSafe(pd.lastViewedAt),
+                  ...(pd.completedAt ? { completedAt: toIsoSafe(pd.completedAt) } : {}),
+                };
+              })
+            : [];
+          fsBookmarks = bmSnap
+            ? bmSnap.docs.map((b) => {
+                const bd = b.data() as Record<string, unknown>;
+                return {
+                  ...(bd as unknown as BookmarkItem),
+                  createdAt: toIsoSafe(bd.createdAt),
+                };
+              })
+            : [];
+          fsNotes = noteSnap
+            ? noteSnap.docs.map((n) => {
+                const nd = n.data() as Record<string, unknown>;
+                return {
+                  ...(nd as unknown as StudentNote),
+                  createdAt: toIsoSafe(nd.createdAt),
+                  updatedAt: toIsoSafe(nd.updatedAt),
+                };
+              })
+            : [];
+          fsQuizzes = quizSnap
+            ? quizSnap.docs.map((q) => {
+                const qd = q.data() as Record<string, unknown>;
+                return {
+                  ...(qd as unknown as QuizAttempt),
+                  completedAt: toIsoSafe(qd.completedAt),
+                };
+              })
+            : [];
+        } else {
+          const emailPrefix = emailVal ? emailVal.split('@')[0] : '';
+          const cleanName = (
+            overrides?.fullName ||
+            serverBundle?.profile?.fullName ||
+            fbUser.displayName ||
+            emailPrefix ||
+            'Student'
+          )
+            .trim()
+            .replace(/\s+/g, ' ')
+            .slice(0, 120) || 'Student';
+          const cleanClassId = toSafeFirestoreId(
+            overrides?.classId || serverBundle?.profile?.classId || onboardingPrefs?.classId || 'class-9',
+            'class-9'
+          );
+          const prefLang: Language =
+            overrides?.preferredLanguage ||
+            serverBundle?.profile?.preferredLanguage ||
+            (language === 'bn' ? 'bn' : 'en');
+          const prefTheme: ThemeMode = theme === 'dark' ? 'dark' : 'light';
+          const generatedStudentId = toSafeFirestoreId(
+            serverBundle?.profile?.studentId || `ASA-${Math.floor(1000 + Math.random() * 9000)}`,
+            `ASA-${fbUser.uid.slice(0, 6)}`
+          );
+
+          resolvedProfile = {
+            uid: fbUser.uid,
+            studentId: generatedStudentId,
+            fullName: cleanName,
+            classId: cleanClassId,
+            preferredLanguage: prefLang,
+            preferredTheme: prefTheme,
+            role: 'student',
+            accountStatus: 'active',
+            dailyGoalMinutes: 45,
+            ...(emailVal ? { email: emailVal } : {}),
+            authProvider,
+            createdAt: serverBundle?.profile?.createdAt || nowIso,
+            updatedAt: nowIso,
+            lastLoginAt: nowIso,
+            lastActiveAt: nowIso,
+          };
+
+          const notifSource =
+            authProvider === 'google'
+              ? 'firebase_google'
+              : authProvider === 'apple'
+                ? 'firebase_apple'
+                : 'firebase_email';
+
+          try {
+            await setDoc(userRef, {
+              uid: fbUser.uid,
+              studentId: generatedStudentId,
+              fullName: cleanName,
+              classId: cleanClassId,
+              preferredLanguage: prefLang,
+              preferredTheme: prefTheme,
+              role: 'student',
+              accountStatus: 'active',
+              dailyGoalMinutes: 45,
+              ...(emailVal ? { email: emailVal } : {}),
+              authProvider,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+              lastLoginAt: serverTimestamp(),
+              lastActiveAt: serverTimestamp(),
+            });
+            await setDoc(doc(db, 'users', fbUser.uid, 'private', 'info'), {
+              uid: fbUser.uid,
+              studentId: generatedStudentId,
+              ...(emailVal ? { email: emailVal } : {}),
+              authProvider,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+            const notifId = `notif_${fbUser.uid}`;
+            await setDoc(doc(db, 'studentNotifications', notifId), {
+              notifId,
+              studentUid: fbUser.uid,
+              studentId: generatedStudentId,
+              fullName: cleanName,
+              classId: cleanClassId,
+              ...(emailVal ? { email: emailVal } : {}),
+              source: notifSource,
+              read: false,
+              createdAt: serverTimestamp(),
+            }).catch(() => {});
+          } catch {
+            // Best-effort Firestore creation
+          }
+
+          localRecordStudentNotification(resolvedProfile, notifSource);
+        }
+
+        const mergeByUniqueKey = <T,>(primary: T[], secondary: T[], keyFn: (item: T) => string): T[] => {
+          const map = new Map<string, T>();
+          for (const item of secondary) {
+            const k = keyFn(item);
+            if (k) map.set(k, item);
+          }
+          for (const item of primary) {
+            const k = keyFn(item);
+            if (k) map.set(k, item);
+          }
+          return Array.from(map.values());
+        };
+
+        const mergedProgress = mergeByUniqueKey(
+          fsProgress,
+          serverBundle?.progressList || [],
+          (p) => p.lessonId || p.progressId
+        );
+        const mergedBookmarks = mergeByUniqueKey(
+          fsBookmarks,
+          serverBundle?.bookmarks || [],
+          (b) => `${b.itemType}_${b.itemId}`
+        );
+        const mergedNotes = mergeByUniqueKey(
+          fsNotes,
+          serverBundle?.notes || [],
+          (n) => n.noteId
+        );
+        const mergedQuizzes = mergeByUniqueKey(
+          fsQuizzes,
+          serverBundle?.quizAttempts || [],
+          (q) => q.attemptId
+        );
+
+        applyHydratedStudentBundle({
+          profile: resolvedProfile,
+          progressList: mergedProgress,
+          bookmarks: mergedBookmarks,
+          notes: mergedNotes,
+          quizAttempts: mergedQuizzes,
+        });
+
+        return { profile: resolvedProfile };
+      })();
+
+      inFlightFirebaseSyncRef.current.set(fbUser.uid, task);
+      try {
+        return await task;
+      } finally {
+        inFlightFirebaseSyncRef.current.delete(fbUser.uid);
+      }
+    },
+    [language, theme, onboardingPrefs?.classId, applyHydratedStudentBundle]
+  );
 
   const navigate = useCallback((to: string) => {
     if (to !== window.location.pathname) {
@@ -738,6 +1339,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setFirebaseAdminVerified(false);
       }
 
+      const hasFirebaseStudentProvider = Boolean(
+        fbUser &&
+          !verifiedAdmin &&
+          fbUser.providerData?.some((p) =>
+            ['google.com', 'password', 'apple.com'].includes(p.providerId)
+          )
+      );
+
+      if (hasFirebaseStudentProvider && fbUser) {
+        if (suppressAuthStateHydrationRef.current) {
+          return;
+        }
+        try {
+          await syncFirebaseStudentSession(fbUser, inferAuthProvider(fbUser));
+        } catch {
+          // Banned or transient errors handled inside syncFirebaseStudentSession
+        } finally {
+          setAuthLoading(false);
+        }
+        return;
+      }
+
       const meRes = await safeJsonFetch<{
         profile?: UserProfile;
         banned?: boolean;
@@ -780,18 +1403,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (userSnap.exists()) {
             const d = userSnap.data() as Record<string, unknown>;
             if (d.role === 'student') {
-              const toIso = (val: unknown): string => {
-                if (!val) return '';
-                if (typeof val === 'string') return val;
-                if (typeof val === 'number') return new Date(val).toISOString();
-                if (typeof val === 'object' && val !== null) {
-                  const obj = val as { toDate?: () => Date; seconds?: number; _seconds?: number };
-                  if (typeof obj.toDate === 'function') return obj.toDate().toISOString();
-                  const sec = obj.seconds ?? obj._seconds;
-                  if (typeof sec === 'number') return new Date(sec * 1000).toISOString();
-                }
-                return '';
-              };
               const [progSnap, bmSnap, noteSnap, quizSnap] = await Promise.all([
                 getDocs(query(collection(db, 'studentProgress'), where('studentId', '==', fbUser.uid))).catch(() => null),
                 getDocs(query(collection(db, 'bookmarks'), where('studentId', '==', fbUser.uid))).catch(() => null),
@@ -814,18 +1425,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                         ? 'suspended'
                         : 'active',
                   dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
-                  createdAt: toIso(d.createdAt),
-                  updatedAt: toIso(d.updatedAt),
-                  lastLoginAt: toIso(d.lastLoginAt) || undefined,
-                  lastActiveAt: toIso(d.lastActiveAt) || undefined,
+                  ...(d.email ? { email: String(d.email) } : {}),
+                  ...(d.authProvider ? { authProvider: d.authProvider as AuthProviderType } : {}),
+                  createdAt: toIsoSafe(d.createdAt),
+                  updatedAt: toIsoSafe(d.updatedAt),
+                  lastLoginAt: toIsoSafe(d.lastLoginAt) || undefined,
+                  lastActiveAt: toIsoSafe(d.lastActiveAt) || undefined,
                 },
                 progressList: progSnap
                   ? progSnap.docs.map((p) => {
                       const pd = p.data() as Record<string, unknown>;
                       return {
                         ...(pd as unknown as StudentProgress),
-                        lastViewedAt: toIso(pd.lastViewedAt),
-                        ...(pd.completedAt ? { completedAt: toIso(pd.completedAt) } : {}),
+                        lastViewedAt: toIsoSafe(pd.lastViewedAt),
+                        ...(pd.completedAt ? { completedAt: toIsoSafe(pd.completedAt) } : {}),
                       };
                     })
                   : [],
@@ -834,7 +1447,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                       const bd = b.data() as Record<string, unknown>;
                       return {
                         ...(bd as unknown as BookmarkItem),
-                        createdAt: toIso(bd.createdAt),
+                        createdAt: toIsoSafe(bd.createdAt),
                       };
                     })
                   : [],
@@ -843,8 +1456,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                       const nd = n.data() as Record<string, unknown>;
                       return {
                         ...(nd as unknown as StudentNote),
-                        createdAt: toIso(nd.createdAt),
-                        updatedAt: toIso(nd.updatedAt),
+                        createdAt: toIsoSafe(nd.createdAt),
+                        updatedAt: toIsoSafe(nd.updatedAt),
                       };
                     })
                   : [],
@@ -853,7 +1466,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                       const qd = q.data() as Record<string, unknown>;
                       return {
                         ...(qd as unknown as QuizAttempt),
-                        completedAt: toIso(qd.completedAt),
+                        completedAt: toIsoSafe(qd.completedAt),
                       };
                     })
                   : [],
@@ -904,7 +1517,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAuthLoading(false);
     });
     return () => unsub();
-  }, []);
+  }, [syncFirebaseStudentSession]);
 
   // Active Student Ban Enforcement (focus/interval check + Firestore listener when signed in)
   useEffect(() => {
@@ -1800,6 +2413,129 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { profile: bundle.profile };
   }, [preferredGroup]);
 
+  const signInStudentWithGoogle = useCallback(
+    async (overrides?: { classId?: string; preferredLanguage?: Language }) => {
+      suppressAuthStateHydrationRef.current = true;
+      try {
+        const cred = await signInWithPopup(auth, googleProvider);
+        return await syncFirebaseStudentSession(cred.user, 'google', overrides);
+      } catch (err) {
+        throw mapFirebaseAuthError(err, 'google');
+      } finally {
+        suppressAuthStateHydrationRef.current = false;
+      }
+    },
+    [syncFirebaseStudentSession, mapFirebaseAuthError]
+  );
+
+  const signUpStudentWithEmail = useCallback(
+    async (payload: {
+      fullName: string;
+      email: string;
+      password: string;
+      classId: string;
+      preferredLanguage: Language;
+    }) => {
+      const cleanName = payload.fullName.trim().replace(/\s+/g, ' ');
+      const cleanEmail = payload.email.trim();
+      const cleanPassword = payload.password;
+      if (cleanName.length < 2) {
+        throw new Error(
+          language === 'bn'
+            ? 'অনুগ্রহ করে কমপক্ষে ২ অক্ষরের পূর্ণ নাম লিখুন।'
+            : 'Please enter your full name (at least 2 characters).'
+        );
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error(
+          language === 'bn'
+            ? 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা লিখুন।'
+            : 'Please enter a valid email address.'
+        );
+      }
+      if (cleanPassword.length < 6) {
+        throw new Error(
+          language === 'bn'
+            ? 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+            : 'Password must be at least 6 characters long.'
+        );
+      }
+
+      suppressAuthStateHydrationRef.current = true;
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPassword);
+        await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+        return await syncFirebaseStudentSession(cred.user, 'password', {
+          fullName: cleanName,
+          classId: payload.classId,
+          preferredLanguage: payload.preferredLanguage,
+        });
+      } catch (err) {
+        throw mapFirebaseAuthError(err, 'email-signup');
+      } finally {
+        suppressAuthStateHydrationRef.current = false;
+      }
+    },
+    [language, syncFirebaseStudentSession, mapFirebaseAuthError]
+  );
+
+  const signInStudentWithEmail = useCallback(
+    async (email: string, password: string) => {
+      const cleanEmail = email.trim();
+      if (!cleanEmail || !password) {
+        throw new Error(
+          language === 'bn'
+            ? 'অনুগ্রহ করে ইমেইল এবং পাসওয়ার্ড উভয়ই লিখুন।'
+            : 'Please enter both your Email and Password.'
+        );
+      }
+      suppressAuthStateHydrationRef.current = true;
+      try {
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+        return await syncFirebaseStudentSession(cred.user, 'password');
+      } catch (err) {
+        throw mapFirebaseAuthError(err, 'email-signin');
+      } finally {
+        suppressAuthStateHydrationRef.current = false;
+      }
+    },
+    [language, syncFirebaseStudentSession, mapFirebaseAuthError]
+  );
+
+  const sendStudentPasswordReset = useCallback(
+    async (email: string) => {
+      const cleanEmail = email.trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error(
+          language === 'bn'
+            ? 'পাসওয়ার্ড রিসেট লিংক পেতে একটি সঠিক ইমেইল ঠিকানা লিখুন।'
+            : 'Please enter a valid email address to receive a password reset link.'
+        );
+      }
+      try {
+        await sendPasswordResetEmail(auth, cleanEmail);
+      } catch (err) {
+        throw mapFirebaseAuthError(err, 'reset');
+      }
+    },
+    [language, mapFirebaseAuthError]
+  );
+
+  const signInStudentWithApple = useCallback(
+    async (overrides?: { classId?: string; preferredLanguage?: Language }) => {
+      suppressAuthStateHydrationRef.current = true;
+      try {
+        const cred = await signInWithPopup(auth, appleProvider);
+        return await syncFirebaseStudentSession(cred.user, 'apple', overrides);
+      } catch (err) {
+        throw mapFirebaseAuthError(err, 'apple');
+      } finally {
+        suppressAuthStateHydrationRef.current = false;
+      }
+    },
+    [syncFirebaseStudentSession, mapFirebaseAuthError]
+  );
+
   const loginAdminWithPassword = useCallback(async (password: string) => {
     const cleanPassword = password.trim();
     const res = await safeJsonFetch<{
@@ -2132,6 +2868,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             },
             { merge: true }
           );
+          await updateDoc(doc(db, 'users', firebaseUser.uid), {
+            lastActiveAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
         } catch {
           // non-blocking
         }
@@ -2204,6 +2944,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...(completed ? { completedAt: serverTimestamp() } : {}),
             });
           }
+          await updateDoc(doc(db, 'users', firebaseUser.uid), {
+            lastActiveAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
         } catch (err) {
           handleFirestoreError(err, OperationType.WRITE, `studentProgress/${progressId}`);
         }
@@ -2365,6 +3109,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else if (localRes) {
         setQuizAttempts(localRes.quizAttempts);
         setUserProfile(localRes.profile);
+      }
+      if (firebaseUser?.uid) {
+        const attemptId = createClientId('qa');
+        try {
+          await setDoc(doc(db, 'quizAttempts', attemptId), {
+            attemptId,
+            studentId: firebaseUser.uid,
+            quizId: toSafeFirestoreId(quizId, 'quiz'),
+            lessonId: toSafeFirestoreId(lessonId, 'lesson'),
+            score: Math.min(50, Math.max(0, Math.round(Number(score || 0)))),
+            totalQuestions: Math.min(50, Math.max(1, Math.round(Number(totalQuestions || 1)))),
+            completedAt: serverTimestamp(),
+          });
+          await updateDoc(doc(db, 'users', firebaseUser.uid), {
+            lastActiveAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        } catch {
+          // Non-blocking Firestore persistence
+        }
       }
     },
     [userProfile?.uid, firebaseUser?.uid]
@@ -2576,6 +3340,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     aiConversations,
     createStudentProfile,
     unlockStudentProfile,
+    signInStudentWithGoogle,
+    signUpStudentWithEmail,
+    signInStudentWithEmail,
+    sendStudentPasswordReset,
+    signInStudentWithApple,
     loginAdminWithPassword,
     logoutAdmin,
     changeAdminPassword,

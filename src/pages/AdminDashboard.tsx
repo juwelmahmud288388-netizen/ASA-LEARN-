@@ -43,7 +43,18 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import { collection, doc, getDocs, query, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore';
+import {
+  collection,
+  deleteField,
+  doc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { GROUP_OPTIONS } from '../lib/subjectIcons';
 import {
@@ -70,6 +81,7 @@ import type {
   ActivityLog,
   AdminAccount,
   AppSettings,
+  AuthProviderType,
   ContactEntry,
   DifficultyLevel,
   LessonCategory,
@@ -95,6 +107,16 @@ interface AdminStudentRow extends UserProfile {
   quizAttempts?: QuizAttempt[];
   notesCount?: number;
   bookmarksCount?: number;
+}
+
+function getAuthProviderBadgeLabel(provider?: AuthProviderType | string, source?: string): string | null {
+  const key = (provider || '').toLowerCase();
+  if (key === 'google' || source === 'firebase_google') return 'Google';
+  if (key === 'password' || source === 'firebase_email') return 'Email';
+  if (key === 'apple' || source === 'firebase_apple') return 'Apple';
+  if (key === 'phone') return 'Phone';
+  if (key === 'passcode' || source === 'student_registration') return 'Passcode';
+  return null;
 }
 
 const CHART_COLORS = ['#172554', '#263B91', '#0284C7', '#0EA5E9', '#38BDF8', '#6366F1', '#14B8A6'];
@@ -386,7 +408,55 @@ export const AdminDashboard: React.FC = () => {
             }
             return '';
           };
-          const snap = await getDocs(query(collection(db, 'users'), where('role', '==', 'student')));
+          const [snap, notifSnap, progAllSnap, quizAllSnap] = await Promise.all([
+            getDocs(query(collection(db, 'users'), where('role', '==', 'student'))),
+            getDocs(collection(db, 'studentNotifications')).catch(() => null),
+            getDocs(collection(db, 'studentProgress')).catch(() => null),
+            getDocs(collection(db, 'quizAttempts')).catch(() => null),
+          ]);
+
+          if (notifSnap) {
+            notifSnap.forEach((nDoc) => {
+              const nd = nDoc.data() as Record<string, unknown>;
+              const notifId = String(nd.notifId || nDoc.id);
+              if (!notifId) return;
+              const existingNotif = notifById.get(notifId);
+              notifById.set(notifId, {
+                notifId,
+                studentUid: String(nd.studentUid || existingNotif?.studentUid || ''),
+                studentId: String(nd.studentId || existingNotif?.studentId || ''),
+                fullName: String(nd.fullName || existingNotif?.fullName || 'Student'),
+                classId: String(nd.classId || existingNotif?.classId || 'class-9'),
+                ...(nd.email || existingNotif?.email ? { email: String(nd.email || existingNotif?.email) } : {}),
+                source: String(nd.source || existingNotif?.source || 'website'),
+                read: Boolean(nd.read) || Boolean(existingNotif?.read),
+                createdAt: toIsoSafe(nd.createdAt) || existingNotif?.createdAt || '',
+              });
+            });
+            setStudentNotifications(
+              Array.from(notifById.values()).sort(
+                (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+              )
+            );
+          }
+
+          const completedCountByUid = new Map<string, number>();
+          progAllSnap?.forEach((pDoc) => {
+            const pd = pDoc.data() as Record<string, unknown>;
+            const stUid = String(pd.studentId || '');
+            if (stUid && pd.completed === true) {
+              completedCountByUid.set(stUid, (completedCountByUid.get(stUid) || 0) + 1);
+            }
+          });
+          const quizCountByUid = new Map<string, number>();
+          quizAllSnap?.forEach((qDoc) => {
+            const qd = qDoc.data() as Record<string, unknown>;
+            const stUid = String(qd.studentId || '');
+            if (stUid) {
+              quizCountByUid.set(stUid, (quizCountByUid.get(stUid) || 0) + 1);
+            }
+          });
+
           const byUid = new Map(mergedStudents.map((s) => [s.uid, s]));
           snap.forEach((docSnap) => {
             const d = docSnap.data() as Record<string, unknown>;
@@ -402,12 +472,21 @@ export const AdminDashboard: React.FC = () => {
             const fsUpdated = toIsoSafe(d.updatedAt);
             const fsLastLogin = toIsoSafe(d.lastLoginAt);
             const fsLastActive = toIsoSafe(d.lastActiveAt);
+            const fsEmail = d.email ? String(d.email) : undefined;
+            const fsProvider = d.authProvider ? (String(d.authProvider) as AuthProviderType) : undefined;
+            const fsCompleted = completedCountByUid.get(uid) || 0;
+            const fsQuizCount = quizCountByUid.get(uid) || 0;
+
             const existing = byUid.get(uid);
             if (existing) {
               byUid.set(uid, {
                 ...existing,
+                ...(fsEmail && !existing.email ? { email: fsEmail } : {}),
+                ...(fsProvider && !existing.authProvider ? { authProvider: fsProvider } : {}),
                 accountStatus: existing.accountStatus === 'banned' || fsStatus === 'banned' ? 'banned' : fsStatus,
                 ...(d.bannedAt ? { bannedAt: toIsoSafe(d.bannedAt) } : {}),
+                completedLessonsCount: Math.max(Number(existing.completedLessonsCount || 0), fsCompleted),
+                quizAttemptsCount: Math.max(Number(existing.quizAttemptsCount || 0), fsQuizCount),
                 createdAt: existing.createdAt || fsCreated,
                 updatedAt: existing.updatedAt || fsUpdated,
                 lastLoginAt: existing.lastLoginAt || fsLastLogin || undefined,
@@ -424,9 +503,11 @@ export const AdminDashboard: React.FC = () => {
               role: 'student',
               accountStatus: fsStatus,
               ...(d.bannedAt ? { bannedAt: toIsoSafe(d.bannedAt) } : {}),
+              ...(fsEmail ? { email: fsEmail } : {}),
+              ...(fsProvider ? { authProvider: fsProvider } : {}),
               dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
-              completedLessonsCount: 0,
-              quizAttemptsCount: 0,
+              completedLessonsCount: fsCompleted,
+              quizAttemptsCount: fsQuizCount,
               createdAt: fsCreated,
               updatedAt: fsUpdated,
               ...(fsLastLogin ? { lastLoginAt: fsLastLogin } : {}),
@@ -1595,10 +1676,28 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const handleMarkNotifRead = async (notifId?: string) => {
+    const targetIds = notifId
+      ? [notifId]
+      : studentNotifications.filter((n) => !n.read).map((n) => n.notifId);
     setStudentNotifications((prev) =>
       prev.map((n) => (!notifId || n.notifId === notifId ? { ...n, read: true } : n))
     );
     localMarkStudentNotificationsRead(notifId);
+    if (hasFirestoreAdminAuth && targetIds.length > 0) {
+      try {
+        if (notifId) {
+          await updateDoc(doc(db, 'studentNotifications', notifId), { read: true });
+        } else {
+          const batch = writeBatch(db);
+          targetIds.slice(0, 400).forEach((id) => {
+            batch.update(doc(db, 'studentNotifications', id), { read: true });
+          });
+          await batch.commit();
+        }
+      } catch {
+        // Non-blocking Firestore notification read sync
+      }
+    }
     try {
       await safeJsonFetch<{ notifications?: StudentSignupNotification[] }>(
         '/api/admin/student-notifications/mark-read',
@@ -1639,16 +1738,21 @@ export const AdminDashboard: React.FC = () => {
 
       if (hasFirestoreAdminAuth) {
         try {
+          await updateDoc(doc(db, 'users', stu.uid), {
+            accountStatus: targetStatus,
+            bannedAt: ban ? new Date().toISOString() : deleteField(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
           await setDoc(
             doc(db, 'users', stu.uid),
             {
               accountStatus: targetStatus,
+              ...(ban ? { bannedAt: new Date().toISOString() } : {}),
               updatedAt: serverTimestamp(),
             },
             { merge: true }
-          );
-        } catch {
-          // Non-blocking Firestore sync
+          ).catch(() => {});
         }
       }
 
@@ -4390,6 +4494,33 @@ export const AdminDashboard: React.FC = () => {
           {/* SEPARATE STUDENT MANAGEMENT SECTION: SIGNUP NOTIFICATIONS + BAN/UNBAN */}
           {tab === 'student_management' && (
             <div key="tab-student-management" className="tab-panel-enter space-y-6">
+              {!hasFirestoreAdminAuth && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-50/90 px-4 py-3 text-xs text-amber-900 dark:border-amber-400/30 dark:bg-amber-950/40 dark:text-amber-200">
+                  <div className="flex items-center gap-2">
+                    <Cloud className="h-4 w-4 shrink-0" />
+                    <span>
+                      {language === 'bn'
+                        ? 'সব ডিভাইসের Firebase শিক্ষার্থী অ্যাকাউন্ট, নোটিফিকেশন ও ব্যান নিয়ন্ত্রণ দেখতে অনুমোদিত Google অ্যাডমিন সংযুক্ত করুন।'
+                        : 'Connect your authorized Google Admin account to view and ban/unban all Firebase student accounts & notifications across devices.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={firebaseConnecting}
+                    onClick={() => void handleConnectFirebase(false)}
+                    className="rounded-xl bg-[#172554] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#263B91] disabled:opacity-50 dark:bg-[#BFE8FF] dark:text-[#172554]"
+                  >
+                    {firebaseConnecting
+                      ? language === 'bn'
+                        ? 'যুক্ত হচ্ছে...'
+                        : 'Connecting...'
+                      : language === 'bn'
+                        ? 'Google Admin যুক্ত করুন'
+                        : 'Link Google Admin'}
+                  </button>
+                </div>
+              )}
+
               {/* New Student Account Notifications */}
               <div className="glass-surface rounded-3xl p-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4461,14 +4592,23 @@ export const AdminDashboard: React.FC = () => {
                             }`}
                           />
                           <div className="min-w-0">
-                            <p className="font-semibold text-[#172033] dark:text-white">
-                              {notif.fullName}{' '}
-                              <span className="font-mono-nums text-[11px] font-bold text-[#263B91] dark:text-[#BFE8FF]">
-                                ({notif.studentId})
-                              </span>
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-semibold text-[#172033] dark:text-white">
+                                {notif.fullName}{' '}
+                                <span className="font-mono-nums text-[11px] font-bold text-[#263B91] dark:text-[#BFE8FF]">
+                                  ({notif.studentId})
+                                </span>
+                              </p>
+                              {getAuthProviderBadgeLabel(undefined, notif.source) && (
+                                <span className="rounded-md bg-[#172554]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#172554] dark:bg-[#BFE8FF]/15 dark:text-[#BFE8FF]">
+                                  {getAuthProviderBadgeLabel(undefined, notif.source)}
+                                </span>
+                              )}
+                            </div>
                             <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">
-                              {notif.classId} · {notif.source || 'website'} ·{' '}
+                              {notif.classId}
+                              {notif.email ? ` · ${notif.email}` : ''}
+                              {' · '}
                               {notif.createdAt ? formatTimestamp(notif.createdAt) : ''}
                             </p>
                           </div>
@@ -4578,12 +4718,17 @@ export const AdminDashboard: React.FC = () => {
                               {s.studentId}
                             </td>
                             <td className="py-2.5 pr-3 font-medium text-[#172033] dark:text-white">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span>{s.fullName}</span>
+                                {getAuthProviderBadgeLabel(s.authProvider) && (
+                                  <span className="rounded-md bg-[#E7F5FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
+                                    {getAuthProviderBadgeLabel(s.authProvider)}
+                                  </span>
+                                )}
                               </div>
-                              {(s.phoneNumber || s.email) && (
+                              {(s.email || s.phoneNumber) && (
                                 <div className="text-[10px] text-[#64748B] dark:text-slate-400">
-                                  {s.phoneNumber || s.email}
+                                  {s.email || s.phoneNumber}
                                 </div>
                               )}
                             </td>
@@ -4733,16 +4878,39 @@ export const AdminDashboard: React.FC = () => {
                               {selectedMgmtStudent.accountStatus}
                             </span>
                           </div>
-                          <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
-                            {language === 'bn' ? 'নির্বাচিত শ্রেণি:' : 'Selected Class:'}{' '}
-                            <span className="font-semibold text-[#172033] dark:text-slate-200">
-                              {detailClass
-                                ? language === 'bn'
-                                  ? `${detailClass.titleBn} (${detailClass.classId})`
-                                  : `${detailClass.title} (${detailClass.classId})`
-                                : selectedMgmtStudent.classId}
-                            </span>
-                          </p>
+                          <div className="mt-1 space-y-0.5 text-xs text-[#64748B] dark:text-slate-400">
+                            <p>
+                              {language === 'bn' ? 'নির্বাচিত শ্রেণি:' : 'Selected Class:'}{' '}
+                              <span className="font-semibold text-[#172033] dark:text-slate-200">
+                                {detailClass
+                                  ? language === 'bn'
+                                    ? `${detailClass.titleBn} (${detailClass.classId})`
+                                    : `${detailClass.title} (${detailClass.classId})`
+                                  : selectedMgmtStudent.classId}
+                              </span>
+                            </p>
+                            {(selectedMgmtStudent.email || getAuthProviderBadgeLabel(selectedMgmtStudent.authProvider)) && (
+                              <p>
+                                {selectedMgmtStudent.email && (
+                                  <>
+                                    {language === 'bn' ? 'ইমেইল:' : 'Email:'}{' '}
+                                    <span className="font-semibold text-[#172033] dark:text-slate-200">
+                                      {selectedMgmtStudent.email}
+                                    </span>
+                                    {' · '}
+                                  </>
+                                )}
+                                {getAuthProviderBadgeLabel(selectedMgmtStudent.authProvider) && (
+                                  <>
+                                    {language === 'bn' ? 'সাইন-ইন মাধ্যম:' : 'Sign-in Method:'}{' '}
+                                    <span className="font-semibold text-[#172033] dark:text-slate-200">
+                                      {getAuthProviderBadgeLabel(selectedMgmtStudent.authProvider)}
+                                    </span>
+                                  </>
+                                )}
+                              </p>
+                            )}
+                          </div>
                         </div>
 
                         {isDetailBanned ? (

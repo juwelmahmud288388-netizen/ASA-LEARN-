@@ -337,6 +337,8 @@ interface StoredStudentRecord {
   accountStatus: 'active' | 'suspended' | 'banned';
   bannedAt?: string;
   dailyGoalMinutes: number;
+  email?: string;
+  authProvider?: string;
   passcodeKey: string;
   passwordHash: string;
   createdAt: string;
@@ -403,6 +405,8 @@ function sanitizeStudentProfile(rec: StoredStudentRecord) {
     role: rec.role,
     accountStatus: rec.accountStatus,
     ...(rec.bannedAt ? { bannedAt: rec.bannedAt } : {}),
+    ...(rec.email ? { email: rec.email } : {}),
+    ...(rec.authProvider ? { authProvider: rec.authProvider } : {}),
     dailyGoalMinutes: rec.dailyGoalMinutes,
     createdAt: rec.createdAt,
     updatedAt: rec.updatedAt,
@@ -417,6 +421,7 @@ interface StudentSignupNotificationRecord {
   studentId: string;
   fullName: string;
   classId: string;
+  email?: string;
   source: string;
   read: boolean;
   createdAt: string;
@@ -459,22 +464,28 @@ function saveContentOverrides(store: ContentOverrideStore): void {
 }
 
 async function recordNewStudentNotification(
-  student: { uid: string; studentId: string; fullName: string; classId: string },
+  student: { uid: string; studentId: string; fullName: string; classId: string; email?: string },
   source: string
 ): Promise<StudentSignupNotificationRecord> {
   const now = new Date().toISOString();
-  const notifId = `stunotif_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const notifId = `notif_${student.uid}`;
+  const overrides = loadContentOverrides();
+  const existing = (overrides.studentNotifications || []).find((n) => n.studentUid === student.uid);
+  if (existing) {
+    return existing;
+  }
+
   const notif: StudentSignupNotificationRecord = {
     notifId,
     studentUid: student.uid,
     studentId: student.studentId,
     fullName: student.fullName,
     classId: student.classId,
+    ...(student.email ? { email: student.email } : {}),
     source,
     read: false,
     createdAt: now,
   };
-  const overrides = loadContentOverrides();
   overrides.studentNotifications = [notif, ...(overrides.studentNotifications || [])].slice(0, 200);
   overrides.activityLogs = [
     {
@@ -490,6 +501,17 @@ async function recordNewStudentNotification(
   saveContentOverrides(overrides);
 
   try {
+    await adminDb.collection('studentNotifications').doc(notifId).set({
+      notifId,
+      studentUid: student.uid,
+      studentId: student.studentId,
+      fullName: student.fullName,
+      classId: student.classId,
+      ...(student.email ? { email: student.email } : {}),
+      source,
+      read: false,
+      createdAt: FieldValue.serverTimestamp(),
+    });
     await adminDb.collection('activityLogs').doc(notifId).set({
       logId: notifId,
       actorId: student.uid,
@@ -2593,6 +2615,238 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Sync Firebase Auth student (Google, Email/Password, Apple) 1-to-1 by Firebase UID
+  app.post('/api/student/firebase-sync', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader?.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Firebase ID token is required.' });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      let fbUid = '';
+      let fbEmail = '';
+      let fbName = '';
+
+      try {
+        const decoded = await adminAuth.verifyIdToken(idToken);
+        fbUid = decoded.uid;
+        fbEmail = typeof decoded.email === 'string' ? decoded.email : '';
+        fbName = typeof decoded.name === 'string' ? decoded.name : '';
+      } catch {
+        const lookupRes = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken }),
+          }
+        );
+        if (lookupRes.ok) {
+          const lookupData = (await lookupRes.json()) as {
+            users?: Array<{ localId?: string; email?: string; displayName?: string }>;
+          };
+          const u = lookupData.users?.[0];
+          if (u?.localId) {
+            fbUid = u.localId;
+            fbEmail = u.email || '';
+            fbName = u.displayName || '';
+          }
+        }
+      }
+
+      if (!fbUid) {
+        res.status(401).json({ error: 'Invalid or expired Firebase session.' });
+        return;
+      }
+
+      const {
+        fullName,
+        classId = 'class-9',
+        preferredLanguage = 'bn',
+        authProvider = 'google',
+        email: bodyEmail,
+      } = req.body || {};
+
+      const store = loadStudentStore();
+      let rec = store[fbUid];
+      let isNew = false;
+      const now = new Date().toISOString();
+      const resolvedEmail = String(fbEmail || bodyEmail || rec?.email || '').trim().slice(0, 200);
+      const validProvider = ['google', 'password', 'apple', 'passcode', 'phone'].includes(String(authProvider))
+        ? String(authProvider)
+        : rec?.authProvider || 'google';
+
+      if (!rec) {
+        // Check Firestore before creating a new record so existing Firestore students never get duplicated
+        try {
+          const fsUserSnap = await adminDb.collection('users').doc(fbUid).get();
+          if (fsUserSnap.exists) {
+            const d = fsUserSnap.data() as Record<string, unknown>;
+            const [progSnap, bmSnap, noteSnap, quizSnap] = await Promise.all([
+              adminDb.collection('studentProgress').where('studentId', '==', fbUid).get().catch(() => null),
+              adminDb.collection('bookmarks').where('studentId', '==', fbUid).get().catch(() => null),
+              adminDb.collection('studentNotes').where('studentId', '==', fbUid).get().catch(() => null),
+              adminDb.collection('quizAttempts').where('studentId', '==', fbUid).get().catch(() => null),
+            ]);
+            const createdIso = toIsoStringSafe(d.createdAt) || now;
+            const updatedIso = toIsoStringSafe(d.updatedAt) || createdIso;
+            rec = {
+              uid: fbUid,
+              studentId: String(d.studentId || `ASA-${crypto.randomInt(1000, 9999)}`),
+              fullName: String(d.fullName || fullName || fbName || 'Student').trim().slice(0, 120) || 'Student',
+              classId: String(d.classId || classId || 'class-9'),
+              preferredLanguage: d.preferredLanguage === 'en' ? 'en' : 'bn',
+              preferredTheme: d.preferredTheme === 'dark' ? 'dark' : 'light',
+              role: 'student',
+              accountStatus:
+                d.accountStatus === 'banned'
+                  ? 'banned'
+                  : d.accountStatus === 'suspended'
+                    ? 'suspended'
+                    : 'active',
+              ...(d.bannedAt ? { bannedAt: String(d.bannedAt) } : {}),
+              ...(resolvedEmail || d.email ? { email: resolvedEmail || String(d.email) } : {}),
+              authProvider: String(d.authProvider || validProvider),
+              dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
+              passcodeKey: '',
+              passwordHash: '',
+              createdAt: createdIso,
+              updatedAt: updatedIso,
+              lastLoginAt: now,
+              lastActiveAt: now,
+              progressList: progSnap ? progSnap.docs.map((p) => p.data()) : [],
+              bookmarks: bmSnap ? bmSnap.docs.map((b) => b.data()) : [],
+              notes: noteSnap ? noteSnap.docs.map((n) => n.data()) : [],
+              quizAttempts: quizSnap ? quizSnap.docs.map((q) => q.data()) : [],
+            };
+          }
+        } catch {
+          // Best-effort Firestore lookup
+        }
+      }
+
+      if (!rec) {
+        isNew = true;
+        const cleanName =
+          String(fullName || fbName || (resolvedEmail ? resolvedEmail.split('@')[0] : '') || 'Student')
+            .trim()
+            .replace(/\s+/g, ' ')
+            .slice(0, 120) || 'Student';
+        rec = {
+          uid: fbUid,
+          studentId: `ASA-${crypto.randomInt(1000, 9999)}`,
+          fullName: cleanName.length >= 2 ? cleanName : 'Student',
+          classId: String(classId || 'class-9'),
+          preferredLanguage: preferredLanguage === 'en' ? 'en' : 'bn',
+          preferredTheme: 'light',
+          role: 'student',
+          accountStatus: 'active',
+          dailyGoalMinutes: 45,
+          ...(resolvedEmail ? { email: resolvedEmail } : {}),
+          authProvider: validProvider,
+          passcodeKey: '',
+          passwordHash: '',
+          createdAt: now,
+          updatedAt: now,
+          lastLoginAt: now,
+          lastActiveAt: now,
+          progressList: [],
+          bookmarks: [],
+          notes: [],
+          quizAttempts: [],
+        };
+      } else {
+        // Also check remote Firestore accountStatus in case banned remotely
+        try {
+          const fsSnap = await adminDb.collection('users').doc(fbUid).get();
+          if (fsSnap.exists && fsSnap.data()?.accountStatus === 'banned') {
+            rec.accountStatus = 'banned';
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (rec.accountStatus === 'banned') {
+        store[fbUid] = rec;
+        saveStudentStore(store);
+        res.clearCookie(STUDENT_COOKIE_NAME);
+        res.status(403).json({
+          banned: true,
+          error: 'Your account has been banned by an administrator and cannot access ASA,LEARN.',
+        });
+        return;
+      }
+
+      rec.lastLoginAt = now;
+      rec.lastActiveAt = now;
+      rec.updatedAt = now;
+      if (resolvedEmail && !rec.email) rec.email = resolvedEmail;
+      if (!rec.authProvider) rec.authProvider = validProvider;
+      store[fbUid] = rec;
+      saveStudentStore(store);
+
+      if (isNew) {
+        await recordNewStudentNotification(
+          {
+            uid: rec.uid,
+            studentId: rec.studentId,
+            fullName: rec.fullName,
+            classId: rec.classId,
+            ...(rec.email ? { email: rec.email } : {}),
+          },
+          validProvider
+        );
+      }
+
+      try {
+        await adminDb.collection('users').doc(fbUid).set(
+          {
+            uid: rec.uid,
+            studentId: rec.studentId,
+            fullName: rec.fullName,
+            classId: rec.classId,
+            preferredLanguage: rec.preferredLanguage,
+            preferredTheme: rec.preferredTheme,
+            role: 'student',
+            accountStatus: rec.accountStatus,
+            dailyGoalMinutes: rec.dailyGoalMinutes,
+            ...(rec.email ? { email: rec.email } : {}),
+            ...(rec.authProvider ? { authProvider: rec.authProvider } : {}),
+            lastLoginAt: FieldValue.serverTimestamp(),
+            lastActiveAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+            ...(isNew ? { createdAt: FieldValue.serverTimestamp() } : {}),
+          },
+          { merge: true }
+        );
+      } catch {
+        // Client Firestore SDK persists directly when adminDb lacks credentials
+      }
+
+      const token = signSessionToken({ uid: fbUid, role: 'student', exp: Date.now() + 30 * 24 * 60 * 60 * 1000 });
+      res.cookie(STUDENT_COOKIE_NAME, token, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: isSecureRequest(req),
+        maxAge: 30 * 24 * 60 * 60 * 1000,
+      });
+
+      res.json({
+        isNew,
+        studentToken: token,
+        profile: sanitizeStudentProfile(rec),
+        progressList: rec.progressList || [],
+        bookmarks: rec.bookmarks || [],
+        notes: rec.notes || [],
+        quizAttempts: rec.quizAttempts || [],
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Firebase sync failed.' });
+    }
+  });
+
   // Student Learning Sync Endpoints (Progress, Bookmarks, Notes, Quiz Attempts)
   app.post('/api/student/learning/progress', async (req: Request, res: Response) => {
     const stuUser = resolveStudentCookie(req);
@@ -3167,6 +3421,8 @@ async function startServer() {
           if (d.accountStatus === 'banned' || d.accountStatus === 'suspended') {
             existing.accountStatus = d.accountStatus;
           }
+          if (d.email && !existing.email) existing.email = String(d.email);
+          if (d.authProvider && !existing.authProvider) existing.authProvider = String(d.authProvider);
           if (fsLastLoginAt && (!existing.lastLoginAt || fsLastLoginAt > String(existing.lastLoginAt))) {
             existing.lastLoginAt = fsLastLoginAt;
           }
@@ -3198,6 +3454,8 @@ async function startServer() {
                 ? 'suspended'
                 : 'active',
           ...(d.bannedAt ? { bannedAt: String(d.bannedAt) } : {}),
+          ...(d.email ? { email: String(d.email) } : {}),
+          ...(d.authProvider ? { authProvider: String(d.authProvider) } : {}),
           dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
           completedLessonsCount: fsProgress.filter((p) => p.completed).length,
           quizAttemptsCount: fsQuizzes.length,

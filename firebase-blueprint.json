@@ -49,6 +49,8 @@
         "trophies": { "type": "array" },
         "activeBorder": { "type": "string", "maxLength": 64 },
         "unlockedBorders": { "type": "array" },
+        "email": { "type": "string", "maxLength": 200 },
+        "authProvider": { "type": "string", "enum": ["google", "password", "apple", "passcode", "phone"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "lastLoginAt": { "type": "string", "format": "date-time" },
@@ -58,15 +60,17 @@
     },
     "UserPrivateInfo": {
       "title": "UserPrivateInfo",
-      "description": "Isolated PII subcollection storing student phone number and private contact metadata.",
+      "description": "Isolated PII subcollection storing student phone number, email, and private contact metadata.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "phoneNumber": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "phoneNumber": { "type": "string", "maxLength": 24 },
+        "email": { "type": "string", "maxLength": 200 },
+        "authProvider": { "type": "string", "enum": ["google", "password", "apple", "passcode", "phone"] },
         "studentId": { "type": "string", "minLength": 3, "maxLength": 40 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "phoneNumber", "studentId", "updatedAt"]
+      "required": ["uid", "studentId", "updatedAt"]
     },
     "AuthSecret": {
       "title": "AuthSecret",
@@ -388,6 +392,23 @@
         "deletedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["deleteId", "collection", "itemId", "deletedAt"]
+    },
+    "StudentSignupNotification": {
+      "title": "StudentSignupNotification",
+      "description": "Admin alert created when a new student account is registered.",
+      "type": "object",
+      "properties": {
+        "notifId": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "source": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notifId", "studentUid", "studentId", "fullName", "classId", "source", "read", "createdAt"]
     }
   },
   "firestore": {
@@ -490,6 +511,10 @@
     "/activityLogs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },
       "description": "Admin and system activity audit logs."
+    },
+    "/studentNotifications/{notifId}": {
+      "schema": { "$ref": "#/entities/StudentSignupNotification" },
+      "description": "Admin notifications when new student accounts are registered."
     }
   }
 }

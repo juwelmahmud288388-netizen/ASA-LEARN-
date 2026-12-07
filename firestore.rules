@@ -31,6 +31,8 @@ service cloud.firestore {
       return isSignedIn() && (
         request.auth.token.firebase.sign_in_provider == 'custom' ||
         request.auth.token.firebase.sign_in_provider == 'phone' ||
+        request.auth.token.firebase.sign_in_provider == 'password' ||
+        request.auth.token.firebase.sign_in_provider == 'apple.com' ||
         request.auth.token.email_verified == true
       );
     }
@@ -65,7 +67,7 @@ service cloud.firestore {
     // Validation Helpers
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'studentId', 'fullName', 'classId', 'preferredLanguage', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'studentId', 'fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'role', 'accountStatus', 'bannedAt', 'dailyGoalMinutes', 'streakDays', 'lastActiveDate', 'streakHistory', 'xp', 'likesCount', 'badges', 'trophies', 'activeBorder', 'unlockedBorders', 'createdAt', 'updatedAt', 'lastLoginAt', 'lastActiveAt'])
+        && data.keys().hasOnly(['uid', 'studentId', 'fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'role', 'accountStatus', 'bannedAt', 'dailyGoalMinutes', 'streakDays', 'lastActiveDate', 'streakHistory', 'xp', 'likesCount', 'badges', 'trophies', 'activeBorder', 'unlockedBorders', 'email', 'authProvider', 'createdAt', 'updatedAt', 'lastLoginAt', 'lastActiveAt'])
         && isValidId(data.uid)
         && isValidId(data.studentId)
         && isNonEmptyString(data.fullName, 120)
@@ -85,6 +87,8 @@ service cloud.firestore {
         && (!('badges' in data) || (data.badges is list && data.badges.size() <= 30 && (data.badges.size() == 0 || data.badges[0] is string)))
         && (!('trophies' in data) || (data.trophies is list && data.trophies.size() <= 30 && (data.trophies.size() == 0 || data.trophies[0] is string)))
         && (!('unlockedBorders' in data) || (data.unlockedBorders is list && data.unlockedBorders.size() <= 20 && (data.unlockedBorders.size() == 0 || data.unlockedBorders[0] is string)))
+        && (!('email' in data) || isOptionalString(data.email, 200))
+        && (!('authProvider' in data) || data.authProvider in ['google', 'password', 'apple', 'passcode', 'phone'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
@@ -92,12 +96,28 @@ service cloud.firestore {
     }
 
     function isValidUserPrivateInfo(data) {
-      return data.keys().hasAll(['uid', 'phoneNumber', 'studentId', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'phoneNumber', 'studentId', 'updatedAt'])
+      return data.keys().hasAll(['uid', 'studentId', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'phoneNumber', 'email', 'authProvider', 'studentId', 'updatedAt'])
         && isValidId(data.uid)
-        && isNonEmptyString(data.phoneNumber, 24)
+        && (!('phoneNumber' in data) || isOptionalString(data.phoneNumber, 24))
+        && (!('email' in data) || isOptionalString(data.email, 200))
+        && (!('authProvider' in data) || data.authProvider in ['google', 'password', 'apple', 'passcode', 'phone'])
         && isNonEmptyString(data.studentId, 40)
         && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentNotification(data) {
+      return data.keys().hasAll(['notifId', 'studentUid', 'studentId', 'fullName', 'classId', 'source', 'read', 'createdAt'])
+        && data.keys().hasOnly(['notifId', 'studentUid', 'studentId', 'fullName', 'classId', 'email', 'source', 'read', 'createdAt'])
+        && isValidId(data.notifId)
+        && isValidId(data.studentUid)
+        && isValidId(data.studentId)
+        && isNonEmptyString(data.fullName, 120)
+        && isValidId(data.classId)
+        && (!('email' in data) || isOptionalString(data.email, 200))
+        && isNonEmptyString(data.source, 64)
+        && data.read is bool
+        && data.createdAt is timestamp;
     }
 
     function isValidClass(data) {
@@ -420,7 +440,7 @@ service cloud.firestore {
             && existing().accountStatus != 'banned'
             && incoming().role == existing().role
             && incoming().accountStatus == existing().accountStatus
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'dailyGoalMinutes', 'activeBorder', 'lastLoginAt', 'lastActiveAt', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'dailyGoalMinutes', 'activeBorder', 'email', 'authProvider', 'lastLoginAt', 'lastActiveAt', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(uid);
 
@@ -598,6 +618,25 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(logId) && incoming().timestamp == request.time;
       allow delete: if isAdmin() && isValidId(logId);
+    }
+
+    match /studentNotifications/{notifId} {
+      allow get: if isAdmin() && isValidId(notifId);
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(notifId)
+        && isValidStudentNotification(incoming())
+        && incoming().notifId == notifId
+        && incoming().studentUid == request.auth.uid
+        && incoming().read == false
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(notifId)
+        && isValidStudentNotification(incoming())
+        && incoming().notifId == existing().notifId
+        && incoming().studentUid == existing().studentUid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(notifId);
     }
   }
 }

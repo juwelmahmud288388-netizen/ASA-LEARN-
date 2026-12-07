@@ -2,6 +2,7 @@ export type Language = 'bn' | 'en';
 export type ThemeMode = 'light' | 'dark';
 export type UserRole = 'student' | 'admin' | 'owner';
 export type AccountStatus = 'active' | 'suspended' | 'banned';
+export type AuthProviderType = 'google' | 'password' | 'apple' | 'passcode' | 'phone';
 export type LessonCategory = string;
 export type DifficultyLevel = 'beginner' | 'intermediate' | 'advanced';
 export type PublishStatus = 'published' | 'draft';
@@ -52,6 +53,7 @@ export interface UserProfile {
   dailyGoalMinutes?: number;
   phoneNumber?: string;
   email?: string;
+  authProvider?: AuthProviderType;
   createdAt: unknown;
   updatedAt: unknown;
   lastLoginAt?: unknown;
@@ -344,6 +346,7 @@ export interface StudentSignupNotification {
   studentId: string;
   fullName: string;
   classId: string;
+  email?: string;
   source: string;
   read: boolean;
   createdAt: string;
