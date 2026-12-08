@@ -221,7 +221,7 @@ export const StudentDashboard: React.FC = () => {
     );
   }
 
-  if (!userProfile && !firebaseUser) {
+  if (!userProfile) {
     return (
       <div className="mx-auto max-w-md px-4 py-16 text-center">
         <div className="glass-surface rounded-3xl p-8">
@@ -229,27 +229,27 @@ export const StudentDashboard: React.FC = () => {
             <BookOpen className="h-7 w-7" />
           </div>
           <h1 className="font-display text-xl font-bold text-[#172033] dark:text-white">
-            {language === 'bn' ? 'শিক্ষার্থী প্রোফাইল ও ড্যাশবোর্ড' : 'Student Profile & Dashboard'}
+            {language === 'bn' ? 'শিক্ষার্থী অ্যাকাউন্ট ও ড্যাশবোর্ড' : 'Student Account & Dashboard'}
           </h1>
           <p className="mt-2 text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
             {language === 'bn'
-              ? 'কোনো জিমেইল ছাড়াই শুধু পাসওয়ার্ডে প্রোফাইল তৈরি করুন এবং আপনার পাঠ অগ্রগতি, নোট ও বুকমার্ক সংরক্ষণ করুন।'
-              : 'Create or unlock your student profile using just a password to save lesson progress, study notes, and bookmarks.'}
+              ? 'Google, Email বা Apple দিয়ে সাইন ইন কিংবা নতুন অ্যাকাউন্ট তৈরি করে আপনার পাঠ অগ্রগতি, নোট ও বুকমার্ক সংরক্ষণ করুন।'
+              : 'Sign in or create an account with Google, Email, or Apple to save lesson progress, study notes, and bookmarks.'}
           </p>
           <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <button
               type="button"
-              onClick={() => openStudentModal('create')}
+              onClick={() => openStudentModal('unlock')}
               className="w-full rounded-xl bg-[#172554] py-3 text-xs font-semibold text-white transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
             >
-              {language === 'bn' ? 'নতুন প্রোফাইল' : 'Create Profile'}
+              {language === 'bn' ? 'সাইন ইন করুন' : 'Sign In'}
             </button>
             <button
               type="button"
-              onClick={() => openStudentModal('unlock')}
+              onClick={() => openStudentModal('create')}
               className="w-full rounded-xl border border-[#172554]/20 bg-white py-3 text-xs font-semibold text-[#172554] transition hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-white"
             >
-              {language === 'bn' ? 'প্রোফাইল আনলক' : 'Restore Profile'}
+              {language === 'bn' ? 'নতুন অ্যাকাউন্ট' : 'Sign Up'}
             </button>
           </div>
         </div>

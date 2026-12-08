@@ -165,10 +165,10 @@ export const Navbar: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => (userProfile ? handleLink('/dashboard') : openStudentModal('create'))}
+            onClick={() => (userProfile ? handleLink('/dashboard') : openStudentModal('unlock'))}
             className="hidden shrink-0 items-center justify-center rounded-xl bg-[#172554] px-4 py-2 text-xs font-semibold text-white whitespace-nowrap shadow-sm transition hover:bg-[#263B91] focus-visible:outline-2 focus-visible:outline-[#BFE8FF] dark:bg-[#BFE8FF] dark:text-[#172554] dark:hover:bg-[#E7F5FF] md:inline-flex"
           >
-            {userProfile ? userProfile.fullName.split(' ')[0] : language === 'bn' ? 'প্রোফাইল তৈরি' : 'Create Profile'}
+            {userProfile ? userProfile.fullName.split(' ')[0] : language === 'bn' ? 'সাইন ইন' : 'Sign In / Up'}
           </button>
 
           <button
@@ -228,15 +228,15 @@ export const Navbar: React.FC = () => {
               onClick={() => {
                 setMobileOpen(false);
                 if (userProfile) handleLink('/dashboard');
-                else openStudentModal('create');
+                else openStudentModal('unlock');
               }}
               className="mt-1 flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#172554] px-4 py-2.5 text-sm font-semibold text-white transition active:scale-[0.98] dark:bg-[#BFE8FF] dark:text-[#172554]"
             >
               {userProfile
                 ? userProfile.fullName.split(' ')[0]
                 : language === 'bn'
-                  ? 'শিক্ষার্থী প্রোফাইল'
-                  : 'Create / Restore Profile'}
+                  ? 'সাইন ইন / নতুন অ্যাকাউন্ট'
+                  : 'Sign In / Sign Up'}
             </button>
 
             <div className="my-2 h-px bg-[#172554]/10 dark:bg-white/10" />

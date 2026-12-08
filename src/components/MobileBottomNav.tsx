@@ -19,6 +19,7 @@ export const MobileBottomNav: React.FC = () => {
     aiDrawerOpen,
     openAiWithLesson,
     openOnboardingModal,
+    openStudentModal,
   } = useApp();
 
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -112,7 +113,7 @@ export const MobileBottomNav: React.FC = () => {
       onClick: () => {
         setSheetOpen(false);
         if (userProfile) handleNav('/dashboard');
-        else openOnboardingModal();
+        else openStudentModal('unlock');
       },
     },
   ];

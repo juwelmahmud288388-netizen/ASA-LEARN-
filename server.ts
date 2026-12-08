@@ -2572,11 +2572,19 @@ async function startServer() {
     const { fullName, classId, preferredLanguage, preferredTheme, dailyGoalMinutes } = req.body || {};
     if (typeof fullName === 'string' && fullName.trim().length >= 2) {
       const cleanNextName = fullName.trim().replace(/\s+/g, ' ').slice(0, 120);
-      const nextKey = normalizeStudentName(cleanNextName);
-      const dup = Object.values(store).find((s) => s.uid !== rec.uid && normalizeStudentName(s.fullName) === nextKey);
-      if (dup) {
-        res.status(409).json({ error: 'Another student account already uses this exact name.' });
-        return;
+      const isPasscodeAccount = !rec.authProvider || rec.authProvider === 'passcode';
+      if (isPasscodeAccount) {
+        const nextKey = normalizeStudentName(cleanNextName);
+        const dup = Object.values(store).find(
+          (s) =>
+            s.uid !== rec.uid &&
+            (!s.authProvider || s.authProvider === 'passcode') &&
+            normalizeStudentName(s.fullName) === nextKey
+        );
+        if (dup) {
+          res.status(409).json({ error: 'Another student account already uses this exact name.' });
+          return;
+        }
       }
       rec.fullName = cleanNextName;
     }
@@ -2798,6 +2806,33 @@ async function startServer() {
           },
           validProvider
         );
+      } else {
+        const overrides = loadContentOverrides();
+        const logId = `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+        overrides.activityLogs = [
+          {
+            logId,
+            actorId: rec.uid,
+            actorName: rec.fullName,
+            action: 'STUDENT_LOGIN',
+            target: `${rec.studentId} (${rec.classId}) · ${rec.authProvider || validProvider}`,
+            timestamp: now,
+          },
+          ...(overrides.activityLogs || []),
+        ].slice(0, 120);
+        saveContentOverrides(overrides);
+        try {
+          await adminDb.collection('activityLogs').doc(logId).set({
+            logId,
+            actorId: rec.uid,
+            actorName: rec.fullName,
+            action: 'STUDENT_LOGIN',
+            target: `${rec.studentId} (${rec.classId}) · ${rec.authProvider || validProvider}`,
+            timestamp: FieldValue.serverTimestamp(),
+          });
+        } catch {
+          // Non-blocking Firestore activity log
+        }
       }
 
       try {
@@ -3106,7 +3141,7 @@ async function startServer() {
       target: `${numRating}/5 stars`,
       timestamp: now,
     });
-    overrides.activityLogs = overrides.activityLogs.slice(0, 40);
+    overrides.activityLogs = overrides.activityLogs.slice(0, 120);
     saveContentOverrides(overrides);
 
     try {
@@ -3226,7 +3261,7 @@ async function startServer() {
         target: String(cleanItem.title || id),
         timestamp: now,
       });
-      overrides.activityLogs = overrides.activityLogs.slice(0, 40);
+      overrides.activityLogs = overrides.activityLogs.slice(0, 120);
 
       saveContentOverrides(overrides);
 
@@ -3306,6 +3341,7 @@ async function startServer() {
         target: `${removedCount} sample items`,
         timestamp: new Date().toISOString(),
       });
+      overrides.activityLogs = overrides.activityLogs.slice(0, 120);
       saveContentOverrides(overrides);
       res.json({ ok: true, removedCount });
     } catch (err) {
@@ -3332,6 +3368,7 @@ async function startServer() {
         target: String(id),
         timestamp: new Date().toISOString(),
       });
+      overrides.activityLogs = overrides.activityLogs.slice(0, 120);
       saveContentOverrides(overrides);
 
       try {
@@ -3552,6 +3589,21 @@ async function startServer() {
         'admin_portal'
       );
 
+      const createOverrides = loadContentOverrides();
+      const createLogId = `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      createOverrides.activityLogs = [
+        {
+          logId: createLogId,
+          actorId: req.authUser?.uid || 'admin-primary',
+          actorName: req.authUser?.name || 'Admin Portal',
+          action: 'ADMIN_CREATED_STUDENT',
+          target: `${rec.fullName} (${rec.studentId})`,
+          timestamp: now,
+        },
+        ...(createOverrides.activityLogs || []),
+      ].slice(0, 120);
+      saveContentOverrides(createOverrides);
+
       try {
         await adminDb.collection('users').doc(uid).set({
           uid: rec.uid,
@@ -3577,6 +3629,14 @@ async function startServer() {
           lockedUntil: null,
           updatedAt: FieldValue.serverTimestamp(),
         });
+        await adminDb.collection('activityLogs').doc(createLogId).set({
+          logId: createLogId,
+          actorId: req.authUser?.uid || 'admin-primary',
+          actorName: req.authUser?.name || 'Admin Portal',
+          action: 'ADMIN_CREATED_STUDENT',
+          target: `${rec.fullName} (${rec.studentId})`,
+          timestamp: FieldValue.serverTimestamp(),
+        });
       } catch {
         // Best-effort Firestore mirror
       }
@@ -3591,6 +3651,37 @@ async function startServer() {
     const uid = String(req.params.uid || '').trim();
     const store = loadStudentStore();
     const rec = store[uid];
+    const logStatusChange = async (nextStatus: string, label: string) => {
+      const nowIso = new Date().toISOString();
+      const logId = `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const action = nextStatus === 'suspended' ? 'SUSPENDED_STUDENT' : 'ACTIVATED_STUDENT';
+      const ov = loadContentOverrides();
+      ov.activityLogs = [
+        {
+          logId,
+          actorId: req.authUser?.uid || 'admin-primary',
+          actorName: req.authUser?.name || 'Admin Portal',
+          action,
+          target: label,
+          timestamp: nowIso,
+        },
+        ...(ov.activityLogs || []),
+      ].slice(0, 120);
+      saveContentOverrides(ov);
+      try {
+        await adminDb.collection('activityLogs').doc(logId).set({
+          logId,
+          actorId: req.authUser?.uid || 'admin-primary',
+          actorName: req.authUser?.name || 'Admin Portal',
+          action,
+          target: label,
+          timestamp: FieldValue.serverTimestamp(),
+        });
+      } catch {
+        // Best-effort Firestore activity log
+      }
+    };
+
     if (rec) {
       rec.accountStatus = rec.accountStatus === 'suspended' ? 'active' : 'suspended';
       rec.updatedAt = new Date().toISOString();
@@ -3603,6 +3694,7 @@ async function startServer() {
       } catch {
         // best-effort Firestore sync
       }
+      await logStatusChange(rec.accountStatus, `${rec.fullName} (${rec.studentId || uid})`);
       res.json({ ok: true, accountStatus: rec.accountStatus });
       return;
     }
@@ -3613,11 +3705,13 @@ async function startServer() {
         res.status(404).json({ error: 'Student profile not found.' });
         return;
       }
-      const nextStatus = snap.data()?.accountStatus === 'suspended' ? 'active' : 'suspended';
+      const d = snap.data() || {};
+      const nextStatus = d.accountStatus === 'suspended' ? 'active' : 'suspended';
       await adminDb.collection('users').doc(uid).update({
         accountStatus: nextStatus,
         updatedAt: FieldValue.serverTimestamp(),
       });
+      await logStatusChange(nextStatus, `${String(d.fullName || uid)} (${String(d.studentId || uid)})`);
       res.json({ ok: true, accountStatus: nextStatus });
     } catch {
       res.status(404).json({ error: 'Student profile not found.' });
@@ -3683,9 +3777,10 @@ async function startServer() {
     }
 
     const overrides = loadContentOverrides();
+    const banLogId = `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
     overrides.activityLogs = [
       {
-        logId: `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        logId: banLogId,
         actorId: req.authUser?.uid || 'admin-primary',
         actorName: req.authUser?.name || 'Admin Portal',
         action: ban ? 'BANNED_STUDENT' : 'UNBANNED_STUDENT',
@@ -3695,6 +3790,19 @@ async function startServer() {
       ...(overrides.activityLogs || []),
     ].slice(0, 120);
     saveContentOverrides(overrides);
+
+    try {
+      await adminDb.collection('activityLogs').doc(banLogId).set({
+        logId: banLogId,
+        actorId: req.authUser?.uid || 'admin-primary',
+        actorName: req.authUser?.name || 'Admin Portal',
+        action: ban ? 'BANNED_STUDENT' : 'UNBANNED_STUDENT',
+        target: studentLabel,
+        timestamp: FieldValue.serverTimestamp(),
+      });
+    } catch {
+      // Best-effort Firestore activity log
+    }
 
     res.json({ ok: true, uid, accountStatus: targetStatus });
   };
@@ -3764,17 +3872,31 @@ async function startServer() {
       // Best-effort Firestore Admin cleanup
     }
 
+    const removeLogId = `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
     overrides.activityLogs = overrides.activityLogs || [];
     overrides.activityLogs.unshift({
-      logId: `log_${Date.now()}`,
-      actorUid: req.authUser?.uid || 'admin-primary',
+      logId: removeLogId,
+      actorId: req.authUser?.uid || 'admin-primary',
       actorName: req.authUser?.name || 'Admin Portal',
       action: 'REMOVED_STUDENT',
       target: `${removedName} (${removedStudentId || uid})`,
       timestamp: new Date().toISOString(),
     });
-    overrides.activityLogs = overrides.activityLogs.slice(0, 80);
+    overrides.activityLogs = overrides.activityLogs.slice(0, 120);
     saveContentOverrides(overrides);
+
+    try {
+      await adminDb.collection('activityLogs').doc(removeLogId).set({
+        logId: removeLogId,
+        actorId: req.authUser?.uid || 'admin-primary',
+        actorName: req.authUser?.name || 'Admin Portal',
+        action: 'REMOVED_STUDENT',
+        target: `${removedName} (${removedStudentId || uid})`,
+        timestamp: FieldValue.serverTimestamp(),
+      });
+    } catch {
+      // Best-effort Firestore activity log
+    }
 
     if (!removedLocal && !removedRemote) {
       // Still return ok so client Firestore deletion can finalize if record only lived client-side
@@ -3934,6 +4056,7 @@ Include bilingual English & natural Unicode Bangla titles/descriptions for 1 cha
         target: String(gen.lessonTitle || prompt),
         timestamp: now,
       });
+      overrides.activityLogs = overrides.activityLogs.slice(0, 120);
       saveContentOverrides(overrides);
 
       try {

@@ -1,15 +1,14 @@
 import React, { useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertCircle,
   CheckCircle2,
-  Eye,
-  EyeOff,
-  KeyRound,
   Mail,
   Sparkles,
   UserPlus,
   X,
 } from 'lucide-react';
+import { AnimatedPasswordInput } from './AnimatedPasswordInput';
 import { type AcademicGroup, useApp } from '../context/AppContext';
 import { t } from '../i18n/translations';
 import { GROUP_OPTIONS } from '../lib/subjectIcons';
@@ -52,6 +51,7 @@ export const StudentProfileModal: React.FC = () => {
     classes,
     activeClassId,
     preferredGroup,
+    onboardingPrefs,
     setPreferredGroup,
     signInStudentWithGoogle,
     signUpStudentWithEmail,
@@ -90,8 +90,14 @@ export const StudentProfileModal: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [socialBusy, setSocialBusy] = useState<'google' | 'apple' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorSeq, setErrorSeq] = useState(0);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [duplicateHit, setDuplicateHit] = useState(false);
+
+  const showError = (msg: string) => {
+    setError(msg);
+    setErrorSeq((n) => n + 1);
+  };
 
   const isSeniorClass = classId === 'class-9' || classId === 'class-10';
 
@@ -101,11 +107,24 @@ export const StudentProfileModal: React.FC = () => {
       setPrefLang(language);
       if (activeClassId) setClassId(activeClassId);
       setGroupId(preferredGroup || 'science');
+      const prefillName = onboardingPrefs?.fullName;
+      if (prefillName) {
+        setFullName((prev) => prev || prefillName);
+      }
       setError(null);
       setInfoMsg(null);
       setDuplicateHit(false);
     }
-  }, [studentModalOpen, studentModalTab, language, preferredGroup, activeClassId]);
+  }, [studentModalOpen, studentModalTab, language, preferredGroup, activeClassId, onboardingPrefs?.fullName]);
+
+  useEffect(() => {
+    if (!studentModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeStudentModal();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [studentModalOpen, closeStudentModal]);
 
   if (!studentModalOpen) return null;
 
@@ -129,14 +148,18 @@ export const StudentProfileModal: React.FC = () => {
     setDuplicateHit(false);
     setSocialBusy('google');
     try {
-      setPreferredGroup(isSeniorClass ? groupId : null);
-      await signInStudentWithGoogle({
+      const synced = await signInStudentWithGoogle({
         classId,
         preferredLanguage: prefLang,
       });
+      if (synced.profile.classId === 'class-9' || synced.profile.classId === 'class-10') {
+        if (tab === 'create') setPreferredGroup(groupId);
+      } else {
+        setPreferredGroup(null);
+      }
       handleSuccessRedirect();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      showError(err instanceof Error ? err.message : 'Google Sign-In failed.');
     } finally {
       setSocialBusy(null);
     }
@@ -148,14 +171,18 @@ export const StudentProfileModal: React.FC = () => {
     setDuplicateHit(false);
     setSocialBusy('apple');
     try {
-      setPreferredGroup(isSeniorClass ? groupId : null);
-      await signInStudentWithApple({
+      const synced = await signInStudentWithApple({
         classId,
         preferredLanguage: prefLang,
       });
+      if (synced.profile.classId === 'class-9' || synced.profile.classId === 'class-10') {
+        if (tab === 'create') setPreferredGroup(groupId);
+      } else {
+        setPreferredGroup(null);
+      }
       handleSuccessRedirect();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Apple Sign-In failed.');
+      showError(err instanceof Error ? err.message : 'Apple Sign-In failed.');
     } finally {
       setSocialBusy(null);
     }
@@ -167,7 +194,7 @@ export const StudentProfileModal: React.FC = () => {
     setInfoMsg(null);
     setDuplicateHit(false);
     if (!loginEmail.trim() || !loginPass) {
-      setError(
+      showError(
         language === 'bn'
           ? 'অনুগ্রহ করে আপনার ইমেইল এবং পাসওয়ার্ড উভয়ই লিখুন।'
           : 'Please enter both your Email and Password.'
@@ -179,7 +206,7 @@ export const StudentProfileModal: React.FC = () => {
       await signInStudentWithEmail(loginEmail, loginPass);
       handleSuccessRedirect();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not sign in.');
+      showError(err instanceof Error ? err.message : 'Could not sign in.');
     } finally {
       setLoading(false);
     }
@@ -191,7 +218,7 @@ export const StudentProfileModal: React.FC = () => {
     setInfoMsg(null);
     setDuplicateHit(false);
     if (fullName.trim().length < 2) {
-      setError(
+      showError(
         language === 'bn'
           ? 'অনুগ্রহ করে কমপক্ষে ২ অক্ষরের পূর্ণ নাম লিখুন।'
           : 'Please enter your full name (at least 2 characters).'
@@ -199,7 +226,7 @@ export const StudentProfileModal: React.FC = () => {
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(signupEmail.trim())) {
-      setError(
+      showError(
         language === 'bn'
           ? 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা লিখুন।'
           : 'Please enter a valid email address.'
@@ -207,7 +234,7 @@ export const StudentProfileModal: React.FC = () => {
       return;
     }
     if (signupPass.length < 6) {
-      setError(
+      showError(
         language === 'bn'
           ? 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
           : 'Password must be at least 6 characters long.'
@@ -228,7 +255,7 @@ export const StudentProfileModal: React.FC = () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not create student account.';
       setDuplicateHit(/already exists|ইতিমধ্যেই/i.test(msg));
-      setError(msg);
+      showError(msg);
     } finally {
       setLoading(false);
     }
@@ -362,40 +389,40 @@ export const StudentProfileModal: React.FC = () => {
           </p>
         </div>
 
-        {/* Mode Switch */}
+        {/* Animated Mode Switch */}
         <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-2xl bg-[#E7F5FF]/80 p-1 dark:bg-slate-800/80">
-          <button
-            type="button"
-            onClick={() => {
-              setTab('unlock');
-              setError(null);
-              setInfoMsg(null);
-              setDuplicateHit(false);
-            }}
-            className={`rounded-xl py-2 text-xs font-semibold transition ${
-              tab === 'unlock'
-                ? 'bg-[#172554] text-white shadow-xs dark:bg-[#BFE8FF] dark:text-[#172554]'
-                : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
-            }`}
-          >
-            {language === 'bn' ? 'সাইন ইন' : 'Sign In'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('create');
-              setError(null);
-              setInfoMsg(null);
-              setDuplicateHit(false);
-            }}
-            className={`rounded-xl py-2 text-xs font-semibold transition ${
-              tab === 'create'
-                ? 'bg-[#172554] text-white shadow-xs dark:bg-[#BFE8FF] dark:text-[#172554]'
-                : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
-            }`}
-          >
-            {language === 'bn' ? 'নতুন অ্যাকাউন্ট' : 'Sign Up'}
-          </button>
+          {([
+            { id: 'unlock', label: language === 'bn' ? 'সাইন ইন' : 'Sign In' },
+            { id: 'create', label: language === 'bn' ? 'নতুন অ্যাকাউন্ট' : 'Sign Up' },
+          ] as const).map((item) => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setTab(item.id);
+                  setError(null);
+                  setInfoMsg(null);
+                  setDuplicateHit(false);
+                }}
+                className={`relative rounded-xl py-2 text-xs font-semibold transition-colors ${
+                  active
+                    ? 'text-white dark:text-[#172554]'
+                    : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="student-modal-tab-indicator"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    className="absolute inset-0 rounded-xl bg-[#172554] shadow-xs dark:bg-[#BFE8FF]"
+                  />
+                )}
+                <span className="relative z-10">{item.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Free Firebase Social Auth Buttons */}
@@ -446,7 +473,10 @@ export const StudentProfileModal: React.FC = () => {
         )}
 
         {error && (
-          <div className="mt-3.5 flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-200">
+          <div
+            key={`modal-err-${errorSeq}`}
+            className="error-shake mt-3.5 flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-200"
+          >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <div className="flex-1 space-y-1.5">
               <span>{error}</span>
@@ -584,25 +614,18 @@ export const StudentProfileModal: React.FC = () => {
                 <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                   {t(language, 'password')}
                 </label>
-                <div className="mt-1 flex items-center rounded-xl border border-[#172554]/15 bg-white/95 px-3.5 py-2 dark:border-white/15 dark:bg-slate-900/85">
-                  <KeyRound className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                  <input
-                    type={showSignupPass ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={signupPass}
-                    onChange={(e) => setSignupPass(e.target.value)}
-                    placeholder={language === 'bn' ? 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড' : 'Min 6 characters'}
-                    className="w-full bg-transparent text-base text-[#172033] focus:outline-none sm:text-sm dark:text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowSignupPass(!showSignupPass)}
-                    className="flex min-h-[34px] min-w-[34px] items-center justify-center text-[#64748B]"
-                  >
-                    {showSignupPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
+                <AnimatedPasswordInput
+                  value={signupPass}
+                  onChange={setSignupPass}
+                  showPassword={showSignupPass}
+                  onToggleShow={() => setShowSignupPass((s) => !s)}
+                  minLength={6}
+                  autoComplete="new-password"
+                  placeholder={language === 'bn' ? 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড' : 'Min 6 characters'}
+                  language={language}
+                  showStrength
+                  hasError={Boolean(error)}
+                />
               </div>
 
               <button
@@ -653,24 +676,16 @@ export const StudentProfileModal: React.FC = () => {
                     {language === 'bn' ? 'পাসওয়ার্ড ভুলে গেছেন?' : 'Forgot password?'}
                   </button>
                 </div>
-                <div className="mt-1 flex items-center rounded-xl border border-[#172554]/15 bg-white/95 px-3.5 py-2 dark:border-white/15 dark:bg-slate-900/85">
-                  <KeyRound className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                  <input
-                    type={showLoginPass ? 'text' : 'password'}
-                    required
-                    value={loginPass}
-                    onChange={(e) => setLoginPass(e.target.value)}
-                    placeholder={language === 'bn' ? 'আপনার পাসওয়ার্ড দিন' : 'Enter your password'}
-                    className="w-full bg-transparent text-base text-[#172033] focus:outline-none sm:text-sm dark:text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowLoginPass(!showLoginPass)}
-                    className="flex min-h-[34px] min-w-[34px] items-center justify-center text-[#64748B]"
-                  >
-                    {showLoginPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
+                <AnimatedPasswordInput
+                  value={loginPass}
+                  onChange={setLoginPass}
+                  showPassword={showLoginPass}
+                  onToggleShow={() => setShowLoginPass((s) => !s)}
+                  autoComplete="current-password"
+                  placeholder={language === 'bn' ? 'আপনার পাসওয়ার্ড দিন' : 'Enter your password'}
+                  language={language}
+                  hasError={Boolean(error)}
+                />
               </div>
 
               <button
@@ -749,21 +764,18 @@ export const StudentProfileModal: React.FC = () => {
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                 {t(language, 'password')}
               </label>
-              <div className="mt-1.5 flex items-center rounded-xl border border-[#172554]/15 bg-white/95 px-3.5 py-2 dark:border-white/15 dark:bg-slate-900/85">
-                <KeyRound className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                <input
-                  type={showSignupPass ? 'text' : 'password'}
-                  required
-                  minLength={4}
-                  value={signupPass}
-                  onChange={(e) => setSignupPass(e.target.value)}
-                  placeholder={language === 'bn' ? 'কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড' : 'Min 4 characters'}
-                  className="w-full bg-transparent text-base text-[#172033] focus:outline-none sm:text-sm dark:text-white"
-                />
-                <button type="button" onClick={() => setShowSignupPass(!showSignupPass)} className="p-1 text-[#64748B]">
-                  {showSignupPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
+              <AnimatedPasswordInput
+                value={signupPass}
+                onChange={setSignupPass}
+                showPassword={showSignupPass}
+                onToggleShow={() => setShowSignupPass((s) => !s)}
+                minLength={4}
+                autoComplete="new-password"
+                placeholder={language === 'bn' ? 'কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড' : 'Min 4 characters'}
+                language={language}
+                showStrength
+                hasError={Boolean(error)}
+              />
             </div>
 
             <button
@@ -795,20 +807,16 @@ export const StudentProfileModal: React.FC = () => {
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                 {t(language, 'password')}
               </label>
-              <div className="mt-1.5 flex items-center rounded-xl border border-[#172554]/15 bg-white/95 px-3.5 py-2 dark:border-white/15 dark:bg-slate-900/85">
-                <KeyRound className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                <input
-                  type={showUnlockPass ? 'text' : 'password'}
-                  required
-                  value={unlockPass}
-                  onChange={(e) => setUnlockPass(e.target.value)}
-                  placeholder={language === 'bn' ? 'আপনার আগের পাসওয়ার্ড দিন' : 'Enter your saved password'}
-                  className="w-full bg-transparent text-base text-[#172033] focus:outline-none sm:text-sm dark:text-white"
-                />
-                <button type="button" onClick={() => setShowUnlockPass(!showUnlockPass)} className="p-1 text-[#64748B]">
-                  {showUnlockPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
+              <AnimatedPasswordInput
+                value={unlockPass}
+                onChange={setUnlockPass}
+                showPassword={showUnlockPass}
+                onToggleShow={() => setShowUnlockPass((s) => !s)}
+                autoComplete="current-password"
+                placeholder={language === 'bn' ? 'আপনার আগের পাসওয়ার্ড দিন' : 'Enter your saved password'}
+                language={language}
+                hasError={Boolean(error)}
+              />
             </div>
 
             <button

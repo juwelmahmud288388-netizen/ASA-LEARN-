@@ -169,6 +169,29 @@
   transform: translate3d(0, 0, 0);
 }
 
+@keyframes errorShake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-6px, 0, 0);
+  }
+  40% {
+    transform: translate3d(6px, 0, 0);
+  }
+  60% {
+    transform: translate3d(-4px, 0, 0);
+  }
+  80% {
+    transform: translate3d(4px, 0, 0);
+  }
+}
+
+.error-shake {
+  animation: errorShake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
 .preloader-screen {
   background-color: #ffffff;
   will-change: opacity;
@@ -187,7 +210,8 @@
   .smooth-fade-in,
   .tab-panel-enter,
   .modal-backdrop-enter,
-  .modal-panel-enter {
+  .modal-panel-enter,
+  .error-shake {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;

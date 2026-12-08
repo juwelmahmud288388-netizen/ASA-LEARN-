@@ -319,8 +319,18 @@ export const ProfileOnboardingModal: React.FC = () => {
                 >
                   <UserCheck className="h-3.5 w-3.5" />
                   <span>
-                    {language === 'bn' ? 'আগের প্রোফাইল আছে? ফিরিয়ে আনুন' : 'Already have a profile? Restore'}
+                    {language === 'bn' ? 'আগের অ্যাকাউন্ট আছে? সাইন ইন করুন' : 'Already have an account? Sign In'}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeOnboardingModal(true);
+                    openStudentModal('create');
+                  }}
+                  className="font-semibold text-[#172554] hover:underline dark:text-slate-200"
+                >
+                  {language === 'bn' ? 'Google / Email অ্যাকাউন্ট →' : 'Cloud Sign Up →'}
                 </button>
               </div>
             )}

@@ -180,6 +180,22 @@ export async function localMirrorStudentState(
   saveStudentsMap(map);
   try {
     localStorage.setItem(ACTIVE_STUDENT_UID_KEY, payload.profile.uid);
+    if (!existing) {
+      const overrides = loadContentOverrides();
+      const nowIso = new Date().toISOString();
+      overrides.activityLogs = [
+        {
+          logId: createClientId('log'),
+          actorId: payload.profile.uid,
+          actorName: payload.profile.fullName,
+          action: payload.profile.authProvider && payload.profile.authProvider !== 'passcode' ? 'STUDENT_LOGIN' : 'STUDENT_LOGIN',
+          target: `${payload.profile.studentId} (${payload.profile.classId})`,
+          timestamp: nowIso,
+        },
+        ...(overrides.activityLogs || []),
+      ].slice(0, 120);
+      saveContentOverrides(overrides);
+    }
   } catch {
     // ignore
   }
@@ -349,12 +365,18 @@ export function localUpdateStudentProfile(
 
   const cleanNextName = patch.fullName !== undefined ? patch.fullName.trim().replace(/\s+/g, ' ') : undefined;
   if (cleanNextName && cleanNextName.length >= 2) {
-    const nextKey = normalizeStudentName(cleanNextName);
-    const dup = Object.values(map).find(
-      (s) => s.profile.uid !== activeUid && normalizeStudentName(s.profile.fullName) === nextKey
-    );
-    if (dup) {
-      throw new Error('Another student account already uses this exact name.');
+    const isPasscodeAccount = !bundle.profile.authProvider || bundle.profile.authProvider === 'passcode';
+    if (isPasscodeAccount) {
+      const nextKey = normalizeStudentName(cleanNextName);
+      const dup = Object.values(map).find(
+        (s) =>
+          s.profile.uid !== activeUid &&
+          (!s.profile.authProvider || s.profile.authProvider === 'passcode') &&
+          normalizeStudentName(s.profile.fullName) === nextKey
+      );
+      if (dup) {
+        throw new Error('Another student account already uses this exact name.');
+      }
     }
   }
 

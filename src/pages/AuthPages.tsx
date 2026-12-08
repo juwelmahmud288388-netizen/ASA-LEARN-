@@ -1,14 +1,13 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertCircle,
   CheckCircle2,
-  Eye,
-  EyeOff,
-  KeyRound,
   Mail,
   Sparkles,
   UserPlus,
 } from 'lucide-react';
+import { AnimatedPasswordInput } from '../components/AnimatedPasswordInput';
 import { type AcademicGroup, useApp } from '../context/AppContext';
 import { t } from '../i18n/translations';
 import { GROUP_OPTIONS } from '../lib/subjectIcons';
@@ -42,7 +41,10 @@ const AppleIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) 
   </svg>
 );
 
-const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ initialTab }) => {
+const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPassword?: boolean }> = ({
+  initialTab,
+  isForgotPassword = false,
+}) => {
   const {
     language,
     classes,
@@ -80,13 +82,18 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
   // Legacy Name + Password fields
   const [unlockName, setUnlockName] = useState('');
   const [unlockPass, setUnlockPass] = useState('');
-  const [showUnlockPass, setShowUnlockPass] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [socialBusy, setSocialBusy] = useState<'google' | 'apple' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorSeq, setErrorSeq] = useState(0);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [duplicateHit, setDuplicateHit] = useState(false);
+
+  const showError = (message: string) => {
+    setError(message);
+    setErrorSeq((n) => n + 1);
+  };
 
   const isSeniorClass = classId === 'class-9' || classId === 'class-10';
 
@@ -96,14 +103,18 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
     setDuplicateHit(false);
     setSocialBusy('google');
     try {
-      setPreferredGroup(isSeniorClass ? groupId : null);
-      await signInStudentWithGoogle({
+      const synced = await signInStudentWithGoogle({
         classId,
         preferredLanguage: prefLang,
       });
+      if (synced.profile.classId === 'class-9' || synced.profile.classId === 'class-10') {
+        if (tab === 'create') setPreferredGroup(groupId);
+      } else {
+        setPreferredGroup(null);
+      }
       navigate('/dashboard');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      showError(err instanceof Error ? err.message : 'Google Sign-In failed.');
     } finally {
       setSocialBusy(null);
     }
@@ -115,14 +126,18 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
     setDuplicateHit(false);
     setSocialBusy('apple');
     try {
-      setPreferredGroup(isSeniorClass ? groupId : null);
-      await signInStudentWithApple({
+      const synced = await signInStudentWithApple({
         classId,
         preferredLanguage: prefLang,
       });
+      if (synced.profile.classId === 'class-9' || synced.profile.classId === 'class-10') {
+        if (tab === 'create') setPreferredGroup(groupId);
+      } else {
+        setPreferredGroup(null);
+      }
       navigate('/dashboard');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Apple Sign-In failed.');
+      showError(err instanceof Error ? err.message : 'Apple Sign-In failed.');
     } finally {
       setSocialBusy(null);
     }
@@ -134,7 +149,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
     setInfoMsg(null);
     setDuplicateHit(false);
     if (!loginEmail.trim() || !loginPass) {
-      setError(
+      showError(
         language === 'bn'
           ? 'অনুগ্রহ করে ইমেইল এবং পাসওয়ার্ড উভয়ই লিখুন।'
           : 'Please enter both your Email and Password.'
@@ -146,7 +161,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
       await signInStudentWithEmail(loginEmail, loginPass);
       navigate('/dashboard');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not sign in.');
+      showError(err instanceof Error ? err.message : 'Could not sign in.');
     } finally {
       setLoading(false);
     }
@@ -158,7 +173,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
     setInfoMsg(null);
     setDuplicateHit(false);
     if (fullName.trim().length < 2) {
-      setError(
+      showError(
         language === 'bn'
           ? 'অনুগ্রহ করে কমপক্ষে ২ অক্ষরের পূর্ণ নাম লিখুন।'
           : 'Please enter your full name (at least 2 characters).'
@@ -166,7 +181,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(signupEmail.trim())) {
-      setError(
+      showError(
         language === 'bn'
           ? 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা লিখুন।'
           : 'Please enter a valid email address.'
@@ -174,7 +189,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
       return;
     }
     if (signupPass.length < 6) {
-      setError(
+      showError(
         language === 'bn'
           ? 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
           : 'Password must be at least 6 characters long.'
@@ -195,7 +210,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not create student account.';
       setDuplicateHit(/already exists|ইতিমধ্যেই/i.test(msg));
-      setError(msg);
+      showError(msg);
     } finally {
       setLoading(false);
     }
@@ -205,7 +220,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
     setError(null);
     setInfoMsg(null);
     if (!loginEmail.trim()) {
-      setError(
+      showError(
         language === 'bn'
           ? 'পাসওয়ার্ড রিসেট করতে প্রথমে উপরের ঘরে আপনার ইমেইল লিখুন।'
           : 'Enter your email address above first to receive a password reset link.'
@@ -221,7 +236,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
           : 'Password reset link sent to your email. Please check your inbox or spam folder.'
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send reset email.');
+      showError(err instanceof Error ? err.message : 'Could not send reset email.');
     } finally {
       setLoading(false);
     }
@@ -233,7 +248,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
     setInfoMsg(null);
     setDuplicateHit(false);
     if (!unlockName.trim() || !unlockPass.trim()) {
-      setError(
+      showError(
         language === 'bn'
           ? 'অনুগ্রহ করে আপনার নাম এবং পাসওয়ার্ড উভয়ই লিখুন।'
           : 'Please enter both your Name and Password.'
@@ -245,7 +260,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
       await unlockStudentProfile(unlockName, unlockPass);
       navigate('/dashboard');
     } catch (err) {
-      setError(
+      showError(
         err instanceof Error
           ? err.message
           : 'Could not find a profile for this Name and Password.'
@@ -261,7 +276,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
     setInfoMsg(null);
     setDuplicateHit(false);
     if (fullName.trim().length < 2 || signupPass.trim().length < 4) {
-      setError(
+      showError(
         language === 'bn'
           ? 'পূর্ণ নাম (কমপক্ষে ২ অক্ষর) এবং পাসওয়ার্ড (কমপক্ষে ৪ অক্ষর) দিন।'
           : 'Please enter your full name (min 2 chars) and password (min 4 chars).'
@@ -281,7 +296,7 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not create profile.';
       setDuplicateHit(/already exists|ইতিমধ্যেই/i.test(msg));
-      setError(msg);
+      showError(msg);
     } finally {
       setLoading(false);
     }
@@ -306,40 +321,40 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
           </p>
         </div>
 
-        {/* Mode Switch */}
+        {/* Animated Mode Switch */}
         <div className="mt-5 grid grid-cols-2 gap-1.5 rounded-2xl bg-[#E7F5FF]/80 p-1 dark:bg-slate-800/80">
-          <button
-            type="button"
-            onClick={() => {
-              setTab('unlock');
-              setError(null);
-              setInfoMsg(null);
-              setDuplicateHit(false);
-            }}
-            className={`min-h-[42px] rounded-xl py-2 text-xs font-semibold transition active:scale-95 ${
-              tab === 'unlock'
-                ? 'bg-[#172554] text-white shadow-xs dark:bg-[#BFE8FF] dark:text-[#172554]'
-                : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
-            }`}
-          >
-            {language === 'bn' ? 'সাইন ইন' : 'Sign In'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('create');
-              setError(null);
-              setInfoMsg(null);
-              setDuplicateHit(false);
-            }}
-            className={`min-h-[42px] rounded-xl py-2 text-xs font-semibold transition active:scale-95 ${
-              tab === 'create'
-                ? 'bg-[#172554] text-white shadow-xs dark:bg-[#BFE8FF] dark:text-[#172554]'
-                : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
-            }`}
-          >
-            {language === 'bn' ? 'নতুন অ্যাকাউন্ট' : 'Sign Up'}
-          </button>
+          {([
+            { id: 'unlock', label: language === 'bn' ? 'সাইন ইন' : 'Sign In' },
+            { id: 'create', label: language === 'bn' ? 'নতুন অ্যাকাউন্ট' : 'Sign Up' },
+          ] as const).map((item) => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setTab(item.id);
+                  setError(null);
+                  setInfoMsg(null);
+                  setDuplicateHit(false);
+                }}
+                className={`relative min-h-[42px] rounded-xl py-2 text-xs font-semibold transition-colors active:scale-95 ${
+                  active
+                    ? 'text-white dark:text-[#172554]'
+                    : 'text-[#64748B] hover:text-[#172554] dark:text-slate-300'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="auth-page-tab-indicator"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    className="absolute inset-0 rounded-xl bg-[#172554] shadow-xs dark:bg-[#BFE8FF]"
+                  />
+                )}
+                <span className="relative z-10">{item.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Free Firebase Social Auth Buttons */}
@@ -390,7 +405,10 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
         )}
 
         {error && (
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-200">
+          <div
+            key={errorSeq}
+            className="error-shake mt-4 flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-200"
+          >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <div className="flex-1 space-y-1.5">
               <span>{error}</span>
@@ -428,6 +446,13 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
         {!useLegacyPasscode ? (
           tab === 'unlock' ? (
             <form key="tab-email-unlock" onSubmit={handleEmailSignIn} className="tab-panel-enter mt-4 space-y-4">
+              {isForgotPassword && (
+                <div className="rounded-xl border border-[#263B91]/20 bg-[#E7F5FF]/70 px-3.5 py-2.5 text-xs text-[#172554] dark:border-[#BFE8FF]/20 dark:bg-slate-800/80 dark:text-[#BFE8FF]">
+                  {language === 'bn'
+                    ? 'পাসওয়ার্ড রিসেট করতে নিচে আপনার ইমেইল লিখে "পাসওয়ার্ড ভুলে গেছেন?" বাটনে ক্লিক করুন।'
+                    : 'Enter your registered email below and click "Forgot password?" to receive a password reset link.'}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                   {language === 'bn' ? 'ইমেইল ঠিকানা' : 'Email Address'}
@@ -459,20 +484,16 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
                     {language === 'bn' ? 'পাসওয়ার্ড ভুলে গেছেন?' : 'Forgot password?'}
                   </button>
                 </div>
-                <div className="mt-1.5 flex items-center rounded-xl border border-[#172554]/15 bg-white/90 px-3.5 py-2.5 dark:border-white/15 dark:bg-slate-900/85">
-                  <KeyRound className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                  <input
-                    type={showLoginPass ? 'text' : 'password'}
-                    required
-                    value={loginPass}
-                    onChange={(e) => setLoginPass(e.target.value)}
-                    placeholder={language === 'bn' ? 'আপনার পাসওয়ার্ড দিন' : 'Enter your password'}
-                    className="w-full bg-transparent text-base text-[#172033] focus:outline-none sm:text-sm dark:text-white"
-                  />
-                  <button type="button" onClick={() => setShowLoginPass(!showLoginPass)} className="p-1 text-[#64748B]">
-                    {showLoginPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
+                <AnimatedPasswordInput
+                  value={loginPass}
+                  onChange={setLoginPass}
+                  showPassword={showLoginPass}
+                  onToggleShow={() => setShowLoginPass((s) => !s)}
+                  autoComplete="current-password"
+                  placeholder={language === 'bn' ? 'আপনার পাসওয়ার্ড দিন' : 'Enter your password'}
+                  language={language}
+                  hasError={Boolean(error)}
+                />
               </div>
 
               <button
@@ -586,21 +607,18 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
                 <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                   {t(language, 'password')}
                 </label>
-                <div className="mt-1.5 flex items-center rounded-xl border border-[#172554]/15 bg-white/90 px-3.5 py-2.5 dark:border-white/15 dark:bg-slate-900/85">
-                  <KeyRound className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                  <input
-                    type={showSignupPass ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={signupPass}
-                    onChange={(e) => setSignupPass(e.target.value)}
-                    placeholder={language === 'bn' ? 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড' : 'Min 6 characters'}
-                    className="w-full bg-transparent text-base text-[#172033] focus:outline-none sm:text-sm dark:text-white"
-                  />
-                  <button type="button" onClick={() => setShowSignupPass(!showSignupPass)} className="p-1 text-[#64748B]">
-                    {showSignupPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
+                <AnimatedPasswordInput
+                  value={signupPass}
+                  onChange={setSignupPass}
+                  showPassword={showSignupPass}
+                  onToggleShow={() => setShowSignupPass((s) => !s)}
+                  minLength={6}
+                  autoComplete="new-password"
+                  placeholder={language === 'bn' ? 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড' : 'Min 6 characters'}
+                  language={language}
+                  showStrength
+                  hasError={Boolean(error)}
+                />
               </div>
 
               <button
@@ -639,20 +657,14 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                 {t(language, 'password')}
               </label>
-              <div className="mt-1.5 flex items-center rounded-xl border border-[#172554]/15 bg-white/90 px-3.5 py-2.5 dark:border-white/15 dark:bg-slate-900/85">
-                <KeyRound className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                <input
-                  type={showUnlockPass ? 'text' : 'password'}
-                  required
-                  value={unlockPass}
-                  onChange={(e) => setUnlockPass(e.target.value)}
-                  placeholder={language === 'bn' ? 'আপনার আগের পাসওয়ার্ড দিন' : 'Enter your personal password'}
-                  className="w-full bg-transparent text-base text-[#172033] focus:outline-none sm:text-sm dark:text-white"
-                />
-                <button type="button" onClick={() => setShowUnlockPass(!showUnlockPass)} className="p-1 text-[#64748B]">
-                  {showUnlockPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
+              <AnimatedPasswordInput
+                value={unlockPass}
+                onChange={setUnlockPass}
+                autoComplete="current-password"
+                placeholder={language === 'bn' ? 'আপনার আগের পাসওয়ার্ড দিন' : 'Enter your personal password'}
+                language={language}
+                hasError={Boolean(error)}
+              />
             </div>
 
             <button
@@ -724,21 +736,18 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                 {t(language, 'password')}
               </label>
-              <div className="mt-1.5 flex items-center rounded-xl border border-[#172554]/15 bg-white/90 px-3.5 py-2.5 dark:border-white/15 dark:bg-slate-900/85">
-                <KeyRound className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                <input
-                  type={showSignupPass ? 'text' : 'password'}
-                  required
-                  minLength={4}
-                  value={signupPass}
-                  onChange={(e) => setSignupPass(e.target.value)}
-                  placeholder={language === 'bn' ? 'কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড' : 'Min 4 characters'}
-                  className="w-full bg-transparent text-base text-[#172033] focus:outline-none sm:text-sm dark:text-white"
-                />
-                <button type="button" onClick={() => setShowSignupPass(!showSignupPass)} className="p-1 text-[#64748B]">
-                  {showSignupPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
+              <AnimatedPasswordInput
+                value={signupPass}
+                onChange={setSignupPass}
+                showPassword={showSignupPass}
+                onToggleShow={() => setShowSignupPass((s) => !s)}
+                minLength={4}
+                autoComplete="new-password"
+                placeholder={language === 'bn' ? 'কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড' : 'Min 4 characters'}
+                language={language}
+                showStrength
+                hasError={Boolean(error)}
+              />
             </div>
 
             <button
@@ -779,4 +788,4 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create' }> = ({ init
 
 export const LoginPage: React.FC = () => <StudentAccessCard initialTab="unlock" />;
 export const RegisterPage: React.FC = () => <StudentAccessCard initialTab="create" />;
-export const ForgotPasswordPage: React.FC = () => <StudentAccessCard initialTab="unlock" />;
+export const ForgotPasswordPage: React.FC = () => <StudentAccessCard initialTab="unlock" isForgotPassword />;

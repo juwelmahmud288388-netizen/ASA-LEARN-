@@ -472,23 +472,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : 'An account already exists with this email using a different sign-in method.'
         );
       }
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        return new Error(
+          language === 'bn'
+            ? `এই ডোমেইনটি (${host}) Firebase Authentication-এ অনুমোদিত নয়। Firebase Console → Authentication → Settings → Authorized domains-এ যুক্ত করুন।`
+            : `Domain (${host}) is not authorized for Firebase Authentication. Add it under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      }
       if (
         code === 'auth/operation-not-allowed' ||
-        code === 'auth/unauthorized-domain' ||
         code === 'auth/invalid-oauth-client-id' ||
         code === 'auth/configuration-not-found' ||
-        code === 'auth/missing-or-invalid-nonce'
+        code === 'auth/missing-or-invalid-nonce' ||
+        /PASSWORD_LOGIN_DISABLED|OPERATION_NOT_ALLOWED/i.test(rawMsg)
       ) {
         if (mode === 'apple') {
           return new Error(
             language === 'bn'
-              ? 'Apple সাইন-ইন এখনো Firebase Console-এ সক্রিয় করা হয়নি। এখনই Google বা Email ও Password দিয়ে লগইন করতে পারবেন।'
-              : 'Apple Sign-In is awaiting Apple Developer / Firebase Console setup. You can sign in right now using Google or Email & Password.'
+              ? 'Apple সাইন-ইন এখনো Firebase Console-এ সক্রিয় করা হয়নি। অনুগ্রহ করে Firebase Console → Authentication → Sign-in method থেকে Apple চালু করুন অথবা Google দিয়ে লগইন করুন।'
+              : 'Apple Sign-In is not enabled in Firebase Console yet. Enable Apple under Authentication → Sign-in method or continue with Google.'
+          );
+        }
+        if (mode === 'email-signup' || mode === 'email-signin' || mode === 'reset') {
+          return new Error(
+            language === 'bn'
+              ? 'Email/Password সাইন-ইন এখনো Firebase Console-এ চালু করা হয়নি। Firebase Console → Authentication → Sign-in method থেকে Email/Password Enable করুন অথবা Google দিয়ে সাইন ইন করুন।'
+              : 'Email/Password sign-in is currently disabled in Firebase Console. Enable Email/Password under Authentication → Sign-in method, or use Google Sign-In.'
           );
         }
         return new Error(
           language === 'bn'
-            ? 'এই সাইন-ইন পদ্ধতিটি এখনো Firebase-এ সক্রিয় করা হয়নি। Google সাইন-ইন ব্যবহার করুন।'
+            ? 'এই সাইন-ইন পদ্ধতিটি এখনো Firebase Console-এ সক্রিয় করা হয়নি। Google সাইন-ইন ব্যবহার করুন।'
             : 'This sign-in provider is not yet enabled in Firebase Console. Please try Google Sign-In.'
         );
       }
@@ -1397,7 +1412,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           : localGetCurrentStudent();
 
-      if (!hydrated?.profile && fbUser && !verifiedAdmin) {
+      if (!hydrated?.profile && fbUser) {
         try {
           const userSnap = await getDoc(doc(db, 'users', fbUser.uid));
           if (userSnap.exists()) {
@@ -1492,7 +1507,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         setIsBannedStudent(false);
-        if ((meRes.ok && meRes.data?.profile) || (fbUser && !verifiedAdmin)) {
+        if ((meRes.ok && meRes.data?.profile) || fbUser) {
           void localMirrorStudentState(hydrated);
         }
         setUserProfile(hydrated.profile);
@@ -1511,9 +1526,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      if (!fbUser) {
-        setUserProfile(null);
-      }
+      setUserProfile(null);
       setAuthLoading(false);
     });
     return () => unsub();

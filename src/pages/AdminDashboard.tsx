@@ -43,11 +43,14 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import {
   collection,
   deleteField,
   doc,
   getDocs,
+  limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -55,6 +58,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { AnimatedPasswordInput } from '../components/AnimatedPasswordInput';
 import { db } from '../lib/firebase';
 import { GROUP_OPTIONS } from '../lib/subjectIcons';
 import {
@@ -156,10 +160,15 @@ export const AdminDashboard: React.FC = () => {
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
-  const [showAdminPass, setShowAdminPass] = useState(false);
   const [adminAuthLoading, setAdminAuthLoading] = useState(false);
   const [firebaseConnecting, setFirebaseConnecting] = useState(false);
   const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
+  const [adminErrorSeq, setAdminErrorSeq] = useState(0);
+
+  const showAdminAuthError = useCallback((message: string) => {
+    setAdminAuthError(message);
+    setAdminErrorSeq((n) => n + 1);
+  }, []);
 
   // Multi-Admin Registry & Password State
   const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
@@ -365,12 +374,13 @@ export const AdminDashboard: React.FC = () => {
       }
 
       let mergedStudents: AdminStudentRow[] = [];
+      let baseLogs: ActivityLog[] = [];
       const localNotifs = localListStudentNotifications();
       const notifById = new Map<string, StudentSignupNotification>();
 
       if (studentsRes.ok && studentsRes.data) {
         if (Array.isArray(studentsRes.data.students)) mergedStudents = studentsRes.data.students;
-        if (Array.isArray(studentsRes.data.logs)) setLogs(studentsRes.data.logs);
+        if (Array.isArray(studentsRes.data.logs)) baseLogs = studentsRes.data.logs;
         if (Array.isArray(studentsRes.data.notifications)) {
           studentsRes.data.notifications.forEach((n) => {
             if (n?.notifId) notifById.set(n.notifId, n);
@@ -382,11 +392,13 @@ export const AdminDashboard: React.FC = () => {
       } else if (shouldFallbackToLocal(studentsRes)) {
         const localStu = localAdminListStudents();
         mergedStudents = localStu.students;
-        setLogs(localStu.logs);
+        baseLogs = localStu.logs;
         localNotifs.forEach((n) => {
           if (n?.notifId) notifById.set(n.notifId, n);
         });
       }
+
+      setLogs(baseLogs);
 
       setStudentNotifications(
         Array.from(notifById.values()).sort(
@@ -408,12 +420,41 @@ export const AdminDashboard: React.FC = () => {
             }
             return '';
           };
-          const [snap, notifSnap, progAllSnap, quizAllSnap] = await Promise.all([
+          const [snap, notifSnap, progAllSnap, quizAllSnap, logsSnap] = await Promise.all([
             getDocs(query(collection(db, 'users'), where('role', '==', 'student'))),
             getDocs(collection(db, 'studentNotifications')).catch(() => null),
             getDocs(collection(db, 'studentProgress')).catch(() => null),
             getDocs(collection(db, 'quizAttempts')).catch(() => null),
+            getDocs(query(collection(db, 'activityLogs'), orderBy('timestamp', 'desc'), limit(60))).catch(() => null),
           ]);
+
+          if (logsSnap) {
+            const logById = new Map<string, ActivityLog>();
+            baseLogs.forEach((lg) => {
+              if (lg?.logId) logById.set(lg.logId, lg);
+            });
+            logsSnap.forEach((lDoc) => {
+              const ld = lDoc.data() as Record<string, unknown>;
+              const logId = String(ld.logId || lDoc.id);
+              if (!logId || logById.has(logId)) return;
+              logById.set(logId, {
+                logId,
+                actorId: String(ld.actorId || 'system'),
+                actorName: ld.actorName ? String(ld.actorName) : undefined,
+                action: String(ld.action || 'EVENT'),
+                target: String(ld.target || ''),
+                timestamp: toIsoSafe(ld.timestamp) || new Date().toISOString(),
+              });
+            });
+            const mergedLogs = Array.from(logById.values())
+              .sort(
+                (a, b) =>
+                  new Date(toIsoSafe(b.timestamp) || 0).getTime() -
+                  new Date(toIsoSafe(a.timestamp) || 0).getTime()
+              )
+              .slice(0, 120);
+            setLogs(mergedLogs);
+          }
 
           if (notifSnap) {
             notifSnap.forEach((nDoc) => {
@@ -559,6 +600,21 @@ export const AdminDashboard: React.FC = () => {
     };
   }, [isAdmin, loadAdminExtras]);
 
+  useEffect(() => {
+    if (isAdmin && tab === 'student_management') {
+      void loadAdminExtras();
+    }
+  }, [isAdmin, tab, loadAdminExtras]);
+
+  useEffect(() => {
+    if (isAdmin) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') navigate('/');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAdmin, navigate]);
+
   const saveContentItem = async (
     collectionName: string,
     idField: string,
@@ -697,7 +753,7 @@ export const AdminDashboard: React.FC = () => {
       await loginAdminWithPassword(adminPasswordInput.trim());
       setAdminPasswordInput('');
     } catch (err) {
-      setAdminAuthError(err instanceof Error ? err.message : 'Incorrect Admin password.');
+      showAdminAuthError(err instanceof Error ? err.message : 'Incorrect Admin password.');
     } finally {
       setAdminAuthLoading(false);
     }
@@ -718,7 +774,7 @@ export const AdminDashboard: React.FC = () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Firebase Google sign-in failed.';
       if (fromGate) {
-        setAdminAuthError(msg);
+        showAdminAuthError(msg);
       } else {
         notify(msg);
       }
@@ -767,103 +823,140 @@ export const AdminDashboard: React.FC = () => {
   );
 
   // ============================================================================
-  // ADMIN LOGIN SCREEN (Admin Access Password + Firebase Google Sign-In)
+  // ADMIN LOGIN POPUP MODAL (Admin Access Password + Firebase Google Sign-In)
   // ============================================================================
   if (!isAdmin) {
     return (
-      <div className="mx-auto flex min-h-[75vh] max-w-md items-center px-4 py-12">
-        <div className="glass-surface w-full rounded-3xl p-7 sm:p-9">
-          <div className="flex flex-col items-center text-center">
-            <img
-              src={appSettings.branding.logoUrl || BRAND_LOGO_PATH}
-              alt="ASA,LEARN logo"
-              className={`h-20 w-auto object-contain transition ${getLogoContrastClass(appSettings.branding.logoUrl)}`}
+      <div className="relative min-h-[78vh]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-login-popup-title"
+          className="modal-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-[#070E24]/75 p-4 backdrop-blur-md"
+          onClick={() => navigate('/')}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 14 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+            className="glass-surface relative w-full max-w-md overflow-hidden rounded-3xl border border-[#172554]/15 bg-white/95 p-7 shadow-2xl sm:p-8 dark:border-white/15 dark:bg-slate-900/95"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-[#172554] via-[#263B91] to-[#38BDF8]"
             />
-            <h1 className="font-display mt-4 text-2xl font-bold text-[#172033] dark:text-white">
-              {language === 'bn' ? 'অ্যাডমিন পোর্টাল' : 'Admin Portal'}
-            </h1>
-            <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
-              {language === 'bn'
-                ? 'অ্যাডমিন অ্যাক্সেস পাসওয়ার্ড অথবা অনুমোদিত Firebase Google অ্যাকাউন্ট দিয়ে প্রবেশ করুন'
-                : 'Sign in with your Admin Access Password or authorized Firebase Google account'}
-            </p>
-          </div>
 
-          {adminAuthError && (
-            <div className="mt-5 flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-200">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{adminAuthError}</span>
-            </div>
-          )}
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              aria-label="Close admin login popup"
+              className="absolute right-4 top-4 rounded-xl p-2 text-[#64748B] transition hover:bg-[#E7F5FF] hover:text-[#172554] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
 
-          <form onSubmit={handleAdminUnlock} className="mt-6 space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
-                {language === 'bn' ? 'অ্যাডমিন অ্যাক্সেস পাসওয়ার্ড' : 'Admin Access Password'}
-              </label>
-              <div className="mt-1.5 flex items-center rounded-xl border border-[#172554]/15 bg-white/90 px-3.5 py-2.5 dark:border-white/15 dark:bg-slate-900/85">
-                <Lock className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                <input
-                  type={showAdminPass ? 'text' : 'password'}
-                  required
-                  autoFocus
-                  value={adminPasswordInput}
-                  onChange={(e) => setAdminPasswordInput(e.target.value)}
-                  placeholder="••••••••••••"
-                  className="w-full bg-transparent text-base sm:text-sm text-[#172033] focus:outline-none dark:text-white"
+            <div className="flex flex-col items-center text-center">
+              <div className="relative">
+                <img
+                  src={appSettings.branding.logoUrl || BRAND_LOGO_PATH}
+                  alt="ASA,LEARN logo"
+                  className={`h-16 w-auto object-contain transition ${getLogoContrastClass(appSettings.branding.logoUrl)}`}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowAdminPass(!showAdminPass)}
-                  aria-label="Toggle password visibility"
-                  className="min-h-[36px] min-w-[36px] flex items-center justify-center text-[#64748B]"
+                <motion.span
+                  initial={{ scale: 0.8, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ delay: 0.12, type: 'spring', stiffness: 420, damping: 22 }}
+                  className="absolute -bottom-1 -right-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#172554] text-white shadow-md dark:bg-[#BFE8FF] dark:text-[#172554]"
                 >
-                  {showAdminPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                </motion.span>
               </div>
+
+              <span className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#E7F5FF] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
+                <Lock className="h-3 w-3" />
+                <span>{language === 'bn' ? 'সুরক্ষিত অ্যাডমিন প্রবেশ' : 'Secure Admin Access'}</span>
+              </span>
+
+              <h1 id="admin-login-popup-title" className="font-display mt-2.5 text-2xl font-bold text-[#172033] dark:text-white">
+                {language === 'bn' ? 'অ্যাডমিন পোর্টাল' : 'Admin Portal'}
+              </h1>
+              <p className="mt-1 text-xs leading-relaxed text-[#64748B] dark:text-slate-400">
+                {language === 'bn'
+                  ? 'অ্যাডমিন অ্যাক্সেস পাসওয়ার্ড অথবা অনুমোদিত Firebase Google অ্যাকাউন্ট দিয়ে প্রবেশ করুন'
+                  : 'Sign in with your Admin Access Password or authorized Firebase Google account'}
+              </p>
+            </div>
+
+            {adminAuthError && (
+              <div
+                key={adminErrorSeq}
+                className="error-shake mt-5 flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-200"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{adminAuthError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleAdminUnlock} className="mt-6 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
+                  {language === 'bn' ? 'অ্যাডমিন অ্যাক্সেস পাসওয়ার্ড' : 'Admin Access Password'}
+                </label>
+                <AnimatedPasswordInput
+                  value={adminPasswordInput}
+                  onChange={setAdminPasswordInput}
+                  autoFocus
+                  autoComplete="current-password"
+                  placeholder="••••••••••••"
+                  language={language}
+                  variant="admin"
+                  hasError={Boolean(adminAuthError)}
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={adminAuthLoading || firebaseConnecting}
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#172554] py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#263B91] active:scale-[0.98] disabled:opacity-50 dark:bg-[#BFE8FF] dark:text-[#172554]"
+              >
+                <KeyRound className="h-4 w-4" />
+                <span>
+                  {adminAuthLoading
+                    ? language === 'bn'
+                      ? 'যাচাই হচ্ছে...'
+                      : 'Verifying...'
+                    : language === 'bn'
+                      ? 'পাসওয়ার্ড দিয়ে প্রবেশ করুন'
+                      : 'Unlock with Admin Password'}
+                </span>
+              </button>
+            </form>
+
+            <div className="my-5 flex items-center gap-3 text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+              <div className="h-px flex-1 bg-[#172554]/10 dark:bg-white/10" />
+              <span>{language === 'bn' ? 'অথবা Firebase সংযোগ' : 'OR FIREBASE ADMIN'}</span>
+              <div className="h-px flex-1 bg-[#172554]/10 dark:bg-white/10" />
             </div>
 
             <button
-              type="submit"
-              disabled={adminAuthLoading || firebaseConnecting}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#172554] py-3 text-sm font-semibold text-white transition hover:bg-[#263B91] disabled:opacity-50 dark:bg-[#BFE8FF] dark:text-[#172554]"
+              type="button"
+              disabled={firebaseConnecting || adminAuthLoading}
+              onClick={() => void handleConnectFirebase(true)}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#172554]/20 bg-white/90 py-2.5 text-xs font-semibold text-[#172554] transition hover:bg-[#E7F5FF] active:scale-[0.98] disabled:opacity-50 dark:border-white/15 dark:bg-slate-800/80 dark:text-[#BFE8FF]"
             >
-              <KeyRound className="h-4 w-4" />
+              <Cloud className="h-4 w-4" />
               <span>
-                {adminAuthLoading
+                {firebaseConnecting
                   ? language === 'bn'
-                    ? 'যাচাই হচ্ছে...'
-                    : 'Verifying...'
+                    ? 'Firebase যুক্ত হচ্ছে...'
+                    : 'Connecting Firebase...'
                   : language === 'bn'
-                    ? 'পাসওয়ার্ড দিয়ে প্রবেশ করুন'
-                    : 'Unlock with Admin Password'}
+                    ? 'Google দিয়ে Firebase অ্যাডমিন লগইন'
+                    : 'Connect Firebase with Google'}
               </span>
             </button>
-          </form>
-
-          <div className="my-5 flex items-center gap-3 text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
-            <div className="h-px flex-1 bg-[#172554]/10 dark:bg-white/10" />
-            <span>{language === 'bn' ? 'অথবা Firebase সংযোগ' : 'OR FIREBASE ADMIN'}</span>
-            <div className="h-px flex-1 bg-[#172554]/10 dark:bg-white/10" />
-          </div>
-
-          <button
-            type="button"
-            disabled={firebaseConnecting || adminAuthLoading}
-            onClick={() => void handleConnectFirebase(true)}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#172554]/20 bg-white/90 py-2.5 text-xs font-semibold text-[#172554] transition hover:bg-[#E7F5FF] disabled:opacity-50 dark:border-white/15 dark:bg-slate-800/80 dark:text-[#BFE8FF]"
-          >
-            <Cloud className="h-4 w-4" />
-            <span>
-              {firebaseConnecting
-                ? language === 'bn'
-                  ? 'Firebase যুক্ত হচ্ছে...'
-                  : 'Connecting Firebase...'
-                : language === 'bn'
-                  ? 'Google দিয়ে Firebase অ্যাডমিন লগইন'
-                  : 'Connect Firebase with Google'}
-            </span>
-          </button>
+          </motion.div>
         </div>
       </div>
     );
@@ -1754,6 +1847,17 @@ export const AdminDashboard: React.FC = () => {
             { merge: true }
           ).catch(() => {});
         }
+        if (shouldFallbackToLocal(res)) {
+          const fsLogId = `log_ban_${Date.now()}`;
+          await setDoc(doc(db, 'activityLogs', fsLogId), {
+            logId: fsLogId,
+            actorId: currentAdmin?.uid || 'admin-primary',
+            actorName: currentAdmin?.name || 'Admin Portal',
+            action: ban ? 'BANNED_STUDENT' : 'UNBANNED_STUDENT',
+            target: `${stu.fullName} (${stu.studentId})`,
+            timestamp: serverTimestamp(),
+          }).catch(() => {});
+        }
       }
 
       setStudents((prev) =>
@@ -2494,20 +2598,27 @@ export const AdminDashboard: React.FC = () => {
                 </div>
 
                 <div className="glass-surface rounded-3xl p-6">
-                  <div className="flex items-center gap-2">
-                    <Activity className="h-4 w-4 text-[#263B91] dark:text-[#BFE8FF]" />
-                    <h3 className="font-display text-base font-bold text-[#172033] dark:text-white">Recent Activity</h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Activity className="h-4 w-4 text-[#263B91] dark:text-[#BFE8FF]" />
+                      <h3 className="font-display text-base font-bold text-[#172033] dark:text-white">
+                        {language === 'bn' ? 'সাম্প্রতিক কার্যক্রম (Logs)' : 'Recent Activity'}
+                      </h3>
+                    </div>
+                    <span className="font-mono-nums text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                      {logs.length}
+                    </span>
                   </div>
-                  <div className="mt-3 space-y-2 text-xs">
-                    {logs.slice(0, 6).map((log) => (
+                  <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-1 text-xs">
+                    {logs.slice(0, 12).map((log) => (
                       <div
                         key={log.logId}
                         className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/75 px-3.5 py-2 dark:bg-slate-900/60"
                       >
-                        <span>
+                        <span className="min-w-0">
                           <strong>{log.actorName || log.actorId}</strong> · {log.action} · {log.target}
                         </span>
-                        <span className="text-[11px] text-[#64748B]">{formatTimestamp(log.timestamp)}</span>
+                        <span className="font-mono-nums text-[11px] text-[#64748B]">{formatTimestamp(log.timestamp)}</span>
                       </div>
                     ))}
                     {logs.length === 0 && <p className="text-[#64748B]">No recent actions logged yet.</p>}
