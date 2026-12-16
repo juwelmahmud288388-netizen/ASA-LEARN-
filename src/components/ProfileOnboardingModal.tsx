@@ -330,7 +330,7 @@ export const ProfileOnboardingModal: React.FC = () => {
                   }}
                   className="font-semibold text-[#172554] hover:underline dark:text-slate-200"
                 >
-                  {language === 'bn' ? 'Google / Email অ্যাকাউন্ট →' : 'Cloud Sign Up →'}
+                  {language === 'bn' ? 'Google অ্যাকাউন্ট →' : 'Sign Up with Google →'}
                 </button>
               </div>
             )}

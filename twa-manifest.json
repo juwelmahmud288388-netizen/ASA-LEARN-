@@ -1,0 +1,52 @@
+{
+  "packageId": "app.asalearn.twa",
+  "host": "asa-learn-w.vercel.app",
+  "name": "ASA,LEARN",
+  "launcherName": "ASA,LEARN",
+  "display": "standalone",
+  "themeColor": "#172554",
+  "themeColorDark": "#070E24",
+  "navigationColor": "#172554",
+  "navigationColorDark": "#070E24",
+  "navigationDividerColor": "#172554",
+  "navigationDividerColorDark": "#070E24",
+  "backgroundColor": "#F5F9FF",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://asa-learn-w.vercel.app/pwa-512x512.png",
+  "maskableIconUrl": "https://asa-learn-w.vercel.app/pwa-maskable-512x512.png",
+  "monochromeIconUrl": "https://asa-learn-w.vercel.app/pwa-192x192.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "asalearn"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [
+    {
+      "name": "Classes (শ্রেণি)",
+      "shortName": "Classes",
+      "url": "https://asa-learn-w.vercel.app/classes",
+      "chosenIconUrl": "https://asa-learn-w.vercel.app/pwa-192x192.png"
+    },
+    {
+      "name": "Dashboard (ড্যাশবোর্ড)",
+      "shortName": "Dashboard",
+      "url": "https://asa-learn-w.vercel.app/dashboard",
+      "chosenIconUrl": "https://asa-learn-w.vercel.app/pwa-192x192.png"
+    }
+  ],
+  "generatorApp": "bubblewrap-cli",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://asa-learn-w.vercel.app/",
+  "minSdkVersion": 21,
+  "orientation": "portrait"
+}

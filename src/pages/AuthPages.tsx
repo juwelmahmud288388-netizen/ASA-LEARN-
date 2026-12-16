@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import {
   AlertCircle,
   CheckCircle2,
-  Mail,
+  ShieldCheck,
   Sparkles,
   UserPlus,
 } from 'lucide-react';
@@ -35,12 +35,6 @@ const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' })
   </svg>
 );
 
-const AppleIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
-  <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" className={className}>
-    <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43Zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45Z" />
-  </svg>
-);
-
 const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPassword?: boolean }> = ({
   initialTab,
   isForgotPassword = false,
@@ -52,10 +46,6 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
     preferredGroup,
     setPreferredGroup,
     signInStudentWithGoogle,
-    signUpStudentWithEmail,
-    signInStudentWithEmail,
-    sendStudentPasswordReset,
-    signInStudentWithApple,
     createStudentProfile,
     unlockStudentProfile,
     navigate,
@@ -65,14 +55,8 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
   const [tab, setTab] = useState<'unlock' | 'create'>(initialTab);
   const [useLegacyPasscode, setUseLegacyPasscode] = useState(false);
 
-  // Firebase Email & Password Sign-In
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPass, setLoginPass] = useState('');
-  const [showLoginPass, setShowLoginPass] = useState(false);
-
-  // Firebase Email & Password Sign-Up
+  // Student preferences (used during first-time Google Sign-Up or legacy fallback)
   const [fullName, setFullName] = useState('');
-  const [signupEmail, setSignupEmail] = useState('');
   const [signupPass, setSignupPass] = useState('');
   const [showSignupPass, setShowSignupPass] = useState(false);
   const [classId, setClassId] = useState(activeClassId || classes[3]?.classId || classes[0]?.classId || 'class-9');
@@ -84,10 +68,9 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
   const [unlockPass, setUnlockPass] = useState('');
 
   const [loading, setLoading] = useState(false);
-  const [socialBusy, setSocialBusy] = useState<'google' | 'apple' | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorSeq, setErrorSeq] = useState(0);
-  const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [duplicateHit, setDuplicateHit] = useState(false);
 
   const showError = (message: string) => {
@@ -99,153 +82,26 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
 
   const handleGoogleSignIn = async () => {
     setError(null);
-    setInfoMsg(null);
     setDuplicateHit(false);
-    setSocialBusy('google');
+    setGoogleBusy(true);
     try {
-      const synced = await signInStudentWithGoogle({
+      const selectedGroup: AcademicGroup | null = isSeniorClass ? groupId : null;
+      await signInStudentWithGoogle({
         classId,
         preferredLanguage: prefLang,
+        preferredGroup: selectedGroup,
       });
-      if (synced.profile.classId === 'class-9' || synced.profile.classId === 'class-10') {
-        if (tab === 'create') setPreferredGroup(groupId);
-      } else {
-        setPreferredGroup(null);
-      }
       navigate('/dashboard');
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Google Sign-In failed.');
     } finally {
-      setSocialBusy(null);
-    }
-  };
-
-  const handleAppleSignIn = async () => {
-    setError(null);
-    setInfoMsg(null);
-    setDuplicateHit(false);
-    setSocialBusy('apple');
-    try {
-      const synced = await signInStudentWithApple({
-        classId,
-        preferredLanguage: prefLang,
-      });
-      if (synced.profile.classId === 'class-9' || synced.profile.classId === 'class-10') {
-        if (tab === 'create') setPreferredGroup(groupId);
-      } else {
-        setPreferredGroup(null);
-      }
-      navigate('/dashboard');
-    } catch (err) {
-      showError(err instanceof Error ? err.message : 'Apple Sign-In failed.');
-    } finally {
-      setSocialBusy(null);
-    }
-  };
-
-  const handleEmailSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setInfoMsg(null);
-    setDuplicateHit(false);
-    if (!loginEmail.trim() || !loginPass) {
-      showError(
-        language === 'bn'
-          ? 'অনুগ্রহ করে ইমেইল এবং পাসওয়ার্ড উভয়ই লিখুন।'
-          : 'Please enter both your Email and Password.'
-      );
-      return;
-    }
-    setLoading(true);
-    try {
-      await signInStudentWithEmail(loginEmail, loginPass);
-      navigate('/dashboard');
-    } catch (err) {
-      showError(err instanceof Error ? err.message : 'Could not sign in.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleEmailSignUp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setInfoMsg(null);
-    setDuplicateHit(false);
-    if (fullName.trim().length < 2) {
-      showError(
-        language === 'bn'
-          ? 'অনুগ্রহ করে কমপক্ষে ২ অক্ষরের পূর্ণ নাম লিখুন।'
-          : 'Please enter your full name (at least 2 characters).'
-      );
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(signupEmail.trim())) {
-      showError(
-        language === 'bn'
-          ? 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা লিখুন।'
-          : 'Please enter a valid email address.'
-      );
-      return;
-    }
-    if (signupPass.length < 6) {
-      showError(
-        language === 'bn'
-          ? 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
-          : 'Password must be at least 6 characters long.'
-      );
-      return;
-    }
-    setLoading(true);
-    try {
-      setPreferredGroup(isSeniorClass ? groupId : null);
-      await signUpStudentWithEmail({
-        fullName,
-        email: signupEmail,
-        password: signupPass,
-        classId,
-        preferredLanguage: prefLang,
-      });
-      navigate('/dashboard');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not create student account.';
-      setDuplicateHit(/already exists|ইতিমধ্যেই/i.test(msg));
-      showError(msg);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleForgotPassword = async () => {
-    setError(null);
-    setInfoMsg(null);
-    if (!loginEmail.trim()) {
-      showError(
-        language === 'bn'
-          ? 'পাসওয়ার্ড রিসেট করতে প্রথমে উপরের ঘরে আপনার ইমেইল লিখুন।'
-          : 'Enter your email address above first to receive a password reset link.'
-      );
-      return;
-    }
-    setLoading(true);
-    try {
-      await sendStudentPasswordReset(loginEmail);
-      setInfoMsg(
-        language === 'bn'
-          ? 'আপনার ইমেইলে পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। ইনবক্স বা স্প্যাম ফোল্ডার দেখুন।'
-          : 'Password reset link sent to your email. Please check your inbox or spam folder.'
-      );
-    } catch (err) {
-      showError(err instanceof Error ? err.message : 'Could not send reset email.');
-    } finally {
-      setLoading(false);
+      setGoogleBusy(false);
     }
   };
 
   const handleLegacyUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setInfoMsg(null);
     setDuplicateHit(false);
     if (!unlockName.trim() || !unlockPass.trim()) {
       showError(
@@ -273,7 +129,6 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
   const handleLegacyCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setInfoMsg(null);
     setDuplicateHit(false);
     if (fullName.trim().length < 2 || signupPass.trim().length < 4) {
       showError(
@@ -316,8 +171,8 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
           </h1>
           <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
             {language === 'bn'
-              ? 'Google, Email বা Apple দিয়ে লগইন করুন এবং আপনার সকল শ্রেণির পড়াশোনা সংরক্ষণ করুন'
-              : 'Sign in with Google, Email, or Apple to sync your classes and learning activity'}
+              ? 'আপনার Google অ্যাকাউন্ট দিয়ে সাইন ইন বা নতুন অ্যাকাউন্ট তৈরি করুন — সব ডিভাইসে পড়াশোনার অগ্রগতি সংরক্ষিত থাকবে'
+              : 'Sign in or sign up with Google to sync your classes and learning activity across devices'}
           </p>
         </div>
 
@@ -335,7 +190,6 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
                 onClick={() => {
                   setTab(item.id);
                   setError(null);
-                  setInfoMsg(null);
                   setDuplicateHit(false);
                 }}
                 className={`relative min-h-[42px] rounded-xl py-2 text-xs font-semibold transition-colors active:scale-95 ${
@@ -357,53 +211,6 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
           })}
         </div>
 
-        {/* Free Firebase Social Auth Buttons */}
-        {!useLegacyPasscode && (
-          <div className="mt-4 space-y-2.5">
-            <button
-              type="button"
-              disabled={loading || socialBusy !== null}
-              onClick={() => void handleGoogleSignIn()}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-[#172554]/15 bg-white px-4 py-2.5 text-xs font-semibold text-[#172033] shadow-xs transition hover:bg-[#F8FAFC] active:scale-[0.99] disabled:opacity-50 dark:border-white/15 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800"
-            >
-              <GoogleIcon className="h-4 w-4 shrink-0" />
-              <span>
-                {socialBusy === 'google'
-                  ? language === 'bn'
-                    ? 'Google সংযোগ হচ্ছে...'
-                    : 'Connecting Google...'
-                  : language === 'bn'
-                    ? 'Google দিয়ে চালিয়ে যান'
-                    : 'Continue with Google'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={loading || socialBusy !== null}
-              onClick={() => void handleAppleSignIn()}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-[#172554]/15 bg-[#0F172A] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#1E293B] active:scale-[0.99] disabled:opacity-50 dark:border-white/15 dark:bg-white dark:text-[#0F172A] dark:hover:bg-slate-100"
-            >
-              <AppleIcon className="h-4 w-4 shrink-0" />
-              <span>
-                {socialBusy === 'apple'
-                  ? language === 'bn'
-                    ? 'Apple সংযোগ হচ্ছে...'
-                    : 'Connecting Apple...'
-                  : language === 'bn'
-                    ? 'Apple দিয়ে চালিয়ে যান'
-                    : 'Continue with Apple'}
-              </span>
-            </button>
-
-            <div className="flex items-center gap-3 pt-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-              <div className="h-px flex-1 bg-[#172554]/10 dark:bg-white/10" />
-              <span>{language === 'bn' ? 'অথবা ইমেইল ও পাসওয়ার্ড' : 'Or with email'}</span>
-              <div className="h-px flex-1 bg-[#172554]/10 dark:bg-white/10" />
-            </div>
-          </div>
-        )}
-
         {error && (
           <div
             key={errorSeq}
@@ -412,14 +219,12 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <div className="flex-1 space-y-1.5">
               <span>{error}</span>
-              {duplicateHit && tab === 'create' && (
+              {duplicateHit && tab === 'create' && useLegacyPasscode && (
                 <div>
                   <button
                     type="button"
                     onClick={() => {
-                      if (!useLegacyPasscode && signupEmail.trim()) {
-                        setLoginEmail(signupEmail.trim());
-                      } else if (useLegacyPasscode && fullName.trim()) {
+                      if (fullName.trim()) {
                         setUnlockName(fullName.trim());
                       }
                       setTab('unlock');
@@ -432,112 +237,88 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
                   </button>
                 </div>
               )}
+              {!useLegacyPasscode &&
+                /Authorized domains|Firebase Console|অনুমোদিত নয়|চালু করা হয়নি|সক্রিয় করা হয়নি|পপআপ|popup|not authorized|not enabled/i.test(
+                  error
+                ) && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseLegacyPasscode(true);
+                        setError(null);
+                        setDuplicateHit(false);
+                      }}
+                      className="font-bold underline hover:opacity-80"
+                    >
+                      {language === 'bn'
+                        ? 'এখনই নাম ও পাসওয়ার্ড দিয়ে চালিয়ে যান →'
+                        : 'Continue with Name + Password instead →'}
+                    </button>
+                  </div>
+                )}
             </div>
-          </div>
-        )}
-
-        {infoMsg && (
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-500/25 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200">
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{infoMsg}</span>
           </div>
         )}
 
         {!useLegacyPasscode ? (
           tab === 'unlock' ? (
-            <form key="tab-email-unlock" onSubmit={handleEmailSignIn} className="tab-panel-enter mt-4 space-y-4">
+            <div key="tab-google-unlock" className="tab-panel-enter mt-5 space-y-4">
               {isForgotPassword && (
                 <div className="rounded-xl border border-[#263B91]/20 bg-[#E7F5FF]/70 px-3.5 py-2.5 text-xs text-[#172554] dark:border-[#BFE8FF]/20 dark:bg-slate-800/80 dark:text-[#BFE8FF]">
                   {language === 'bn'
-                    ? 'পাসওয়ার্ড রিসেট করতে নিচে আপনার ইমেইল লিখে "পাসওয়ার্ড ভুলে গেছেন?" বাটনে ক্লিক করুন।'
-                    : 'Enter your registered email below and click "Forgot password?" to receive a password reset link.'}
+                    ? 'শিক্ষার্থী অ্যাকাউন্ট এখন সরাসরি Google দিয়ে পরিচালিত হয় — আলাদা পাসওয়ার্ড মনে রাখার প্রয়োজন নেই।'
+                    : 'Student accounts sign in directly with Google — no separate password is required.'}
                 </div>
               )}
-              <div>
-                <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
-                  {language === 'bn' ? 'ইমেইল ঠিকানা' : 'Email Address'}
-                </label>
-                <div className="mt-1.5 flex items-center rounded-xl border border-[#172554]/15 bg-white/90 px-3.5 py-2.5 dark:border-white/15 dark:bg-slate-900/85">
-                  <Mail className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                  <input
-                    type="email"
-                    required
-                    value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="student@example.com"
-                    className="w-full bg-transparent text-base text-[#172033] focus:outline-none sm:text-sm dark:text-white"
-                  />
-                </div>
-              </div>
 
-              <div>
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
-                    {t(language, 'password')}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void handleForgotPassword()}
-                    disabled={loading}
-                    className="text-[11px] font-semibold text-[#263B91] hover:underline dark:text-[#BFE8FF]"
-                  >
-                    {language === 'bn' ? 'পাসওয়ার্ড ভুলে গেছেন?' : 'Forgot password?'}
-                  </button>
+              <div className="rounded-2xl border border-[#172554]/10 bg-[#E7F5FF]/55 p-3.5 text-left text-xs text-[#172554] dark:border-white/10 dark:bg-slate-800/70 dark:text-slate-200">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#263B91] dark:text-[#BFE8FF]" />
+                  <div className="space-y-1">
+                    <p className="font-semibold">
+                      {language === 'bn'
+                        ? 'এক ক্লিকে নিরাপদ Google সাইন ইন'
+                        : 'One-tap secure Google Sign-In'}
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-[#475569] dark:text-slate-300">
+                      {language === 'bn'
+                        ? 'আগের Google অ্যাকাউন্ট দিয়ে সাইন ইন করলে আপনার ক্লাস, বিভাগ, বুকমার্ক, নোট ও পাঠ অগ্রগতি স্বয়ংক্রিয়ভাবে ফিরে আসবে।'
+                        : 'Signing back in with your Google account restores your saved class, stream, bookmarks, notes, and learning progress automatically.'}
+                    </p>
+                  </div>
                 </div>
-                <AnimatedPasswordInput
-                  value={loginPass}
-                  onChange={setLoginPass}
-                  showPassword={showLoginPass}
-                  onToggleShow={() => setShowLoginPass((s) => !s)}
-                  autoComplete="current-password"
-                  placeholder={language === 'bn' ? 'আপনার পাসওয়ার্ড দিন' : 'Enter your password'}
-                  language={language}
-                  hasError={Boolean(error)}
-                />
               </div>
 
               <button
-                type="submit"
-                disabled={loading || socialBusy !== null}
-                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#172554] py-3 text-sm font-semibold text-white transition hover:bg-[#263B91] active:scale-[0.98] disabled:opacity-50 dark:bg-[#BFE8FF] dark:text-[#172554]"
+                type="button"
+                disabled={loading || googleBusy}
+                onClick={() => void handleGoogleSignIn()}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl border border-[#172554]/15 bg-white px-4 py-3 text-sm font-semibold text-[#172033] shadow-sm transition hover:bg-[#F8FAFC] active:scale-[0.99] disabled:opacity-50 dark:border-white/15 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800"
               >
-                <Sparkles className="h-4 w-4" />
-                <span>{loading ? t(language, 'loading') : language === 'bn' ? 'সাইন ইন করুন' : 'Sign In'}</span>
+                <GoogleIcon className="h-5 w-5 shrink-0" />
+                <span>
+                  {googleBusy
+                    ? language === 'bn'
+                      ? 'Google সংযোগ হচ্ছে...'
+                      : 'Connecting Google...'
+                    : language === 'bn'
+                      ? 'Google দিয়ে সাইন ইন করুন'
+                      : 'Continue with Google'}
+                </span>
               </button>
-            </form>
+
+              <div className="flex items-center justify-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>
+                  {language === 'bn'
+                    ? 'নতুন ও পুরনো উভয় শিক্ষার্থীর জন্য বিনামূল্যে সক্রিয়'
+                    : 'Free Firebase sync for both new and returning students'}
+                </span>
+              </div>
+            </div>
           ) : (
-            <form key="tab-email-create" onSubmit={handleEmailSignUp} className="tab-panel-enter mt-4 space-y-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
-                  {t(language, 'fullName')}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder={language === 'bn' ? 'যেমন: তাসনিম রহমান' : 'e.g. Tasnim Rahman'}
-                  className="mt-1.5 w-full rounded-xl border border-[#172554]/15 bg-white/90 px-3.5 py-2.5 text-base text-[#172033] focus:outline-none sm:text-sm dark:border-white/15 dark:bg-slate-900/85 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
-                  {language === 'bn' ? 'ইমেইল ঠিকানা' : 'Email Address'}
-                </label>
-                <div className="mt-1.5 flex items-center rounded-xl border border-[#172554]/15 bg-white/90 px-3.5 py-2.5 dark:border-white/15 dark:bg-slate-900/85">
-                  <Mail className="mr-2.5 h-4 w-4 text-[#64748B]" />
-                  <input
-                    type="email"
-                    required
-                    value={signupEmail}
-                    onChange={(e) => setSignupEmail(e.target.value)}
-                    placeholder="student@example.com"
-                    className="w-full bg-transparent text-base text-[#172033] focus:outline-none sm:text-sm dark:text-white"
-                  />
-                </div>
-              </div>
-
+            <div key="tab-google-create" className="tab-panel-enter mt-5 space-y-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
@@ -603,39 +384,30 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
-                  {t(language, 'password')}
-                </label>
-                <AnimatedPasswordInput
-                  value={signupPass}
-                  onChange={setSignupPass}
-                  showPassword={showSignupPass}
-                  onToggleShow={() => setShowSignupPass((s) => !s)}
-                  minLength={6}
-                  autoComplete="new-password"
-                  placeholder={language === 'bn' ? 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড' : 'Min 6 characters'}
-                  language={language}
-                  showStrength
-                  hasError={Boolean(error)}
-                />
-              </div>
-
               <button
-                type="submit"
-                disabled={loading || socialBusy !== null}
-                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#172554] py-3 text-sm font-semibold text-white transition hover:bg-[#263B91] active:scale-[0.98] disabled:opacity-50 dark:bg-[#BFE8FF] dark:text-[#172554]"
+                type="button"
+                disabled={loading || googleBusy}
+                onClick={() => void handleGoogleSignIn()}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl border border-[#172554]/15 bg-white px-4 py-3 text-sm font-semibold text-[#172033] shadow-sm transition hover:bg-[#F8FAFC] active:scale-[0.99] disabled:opacity-50 dark:border-white/15 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800"
               >
-                <UserPlus className="h-4 w-4" />
+                <GoogleIcon className="h-5 w-5 shrink-0" />
                 <span>
-                  {loading
-                    ? t(language, 'loading')
+                  {googleBusy
+                    ? language === 'bn'
+                      ? 'Google সংযোগ হচ্ছে...'
+                      : 'Connecting Google...'
                     : language === 'bn'
-                      ? 'ইমেইল দিয়ে অ্যাকাউন্ট তৈরি করুন'
-                      : 'Create Student Account'}
+                      ? 'Google দিয়ে নতুন অ্যাকাউন্ট খুলুন'
+                      : 'Sign Up with Google'}
                 </span>
               </button>
-            </form>
+
+              <p className="text-center text-[11px] leading-relaxed text-[#64748B] dark:text-slate-400">
+                {language === 'bn'
+                  ? 'আপনার Google নাম, ইমেইল ও প্রোফাইল ছবি স্বয়ংক্রিয়ভাবে যুক্ত হবে। আগে অ্যাকাউন্ট থাকলে ডুপ্লিকেট ছাড়াই পুরনো তথ্য ফিরে আসবে।'
+                  : 'Your Google name, email, and profile photo sync automatically. Existing Google students restore their saved profile without duplicates.'}
+              </p>
+            </div>
           )
         ) : tab === 'unlock' ? (
           <form key="tab-legacy-unlock" onSubmit={handleLegacyUnlock} className="tab-panel-enter mt-5 space-y-4">
@@ -732,6 +504,30 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
               </div>
             </div>
 
+            {isSeniorClass && (
+              <div>
+                <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
+                  {language === 'bn' ? 'একাডেমিক বিভাগ (নবম–দশম)' : 'Academic Group (Class 9–10)'}
+                </label>
+                <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                  {GROUP_OPTIONS.map((grp) => (
+                    <button
+                      key={grp.id}
+                      type="button"
+                      onClick={() => setGroupId(grp.id)}
+                      className={`rounded-xl border px-2 py-2.5 text-center text-xs font-semibold transition ${
+                        groupId === grp.id
+                          ? 'border-[#172554] bg-[#172554] text-white dark:border-[#BFE8FF] dark:bg-[#BFE8FF] dark:text-[#172554]'
+                          : 'border-[#172554]/15 bg-white text-[#172033] dark:border-white/15 dark:bg-slate-800 dark:text-white'
+                      }`}
+                    >
+                      {language === 'bn' ? grp.titleBn : grp.titleEn.split(' / ')[0]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-200">
                 {t(language, 'password')}
@@ -767,15 +563,14 @@ const StudentAccessCard: React.FC<{ initialTab: 'unlock' | 'create'; isForgotPas
             onClick={() => {
               setUseLegacyPasscode((prev) => !prev);
               setError(null);
-              setInfoMsg(null);
               setDuplicateHit(false);
             }}
             className="text-[11px] font-medium text-[#64748B] hover:text-[#172554] hover:underline dark:text-slate-400 dark:hover:text-[#BFE8FF]"
           >
             {useLegacyPasscode
               ? language === 'bn'
-                ? '← Google, Email ও Apple সাইন-ইনে ফিরে যান'
-                : '← Back to Google, Email & Apple Sign-In'
+                ? '← Google সাইন-ইনে ফিরে যান'
+                : '← Back to Google Sign-In'
               : language === 'bn'
                 ? 'আগে নাম ও পাসওয়ার্ডে প্রোফাইল ছিল? এখানে ক্লিক করুন'
                 : 'Use Name + Password profile instead'}

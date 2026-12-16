@@ -185,6 +185,7 @@ interface AppContextValue {
   signInStudentWithGoogle: (overrides?: {
     classId?: string;
     preferredLanguage?: Language;
+    preferredGroup?: AcademicGroup | null;
   }) => Promise<{ profile: UserProfile }>;
   signUpStudentWithEmail: (payload: {
     fullName: string;
@@ -205,7 +206,10 @@ interface AppContextValue {
   logout: () => Promise<void>;
   updateUserProfile: (
     patch: Partial<
-      Pick<UserProfile, 'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes'>
+      Pick<
+        UserProfile,
+        'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes' | 'preferredGroup'
+      >
     >
   ) => Promise<void>;
   toggleLessonComplete: (lesson: LessonItem, completed: boolean) => Promise<void>;
@@ -553,29 +557,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void localMirrorStudentState(bundle, rawPassword);
       if (bundle.profile?.classId) {
         const isSenior = bundle.profile.classId === 'class-9' || bundle.profile.classId === 'class-10';
+        const resolvedGroup: AcademicGroup | null = isSenior
+          ? bundle.profile.preferredGroup === 'science' ||
+            bundle.profile.preferredGroup === 'arts' ||
+            bundle.profile.preferredGroup === 'commerce'
+            ? bundle.profile.preferredGroup
+            : preferredGroup ?? 'science'
+          : null;
+        setPreferredGroupState(resolvedGroup);
         setOnboardingPrefs((prev) => {
           const next: OnboardingPreferences = {
             fullName: bundle.profile.fullName || prev?.fullName || '',
             classId: bundle.profile.classId,
-            preferredGroup: isSenior ? (prev?.preferredGroup ?? preferredGroup ?? null) : null,
+            preferredGroup: resolvedGroup,
           };
           try {
             localStorage.setItem(ONBOARDING_PREFS_STORAGE_KEY, JSON.stringify(next));
             localStorage.setItem(ONBOARDING_DONE_STORAGE_KEY, '1');
+            if (resolvedGroup) {
+              localStorage.setItem(PREFERRED_GROUP_STORAGE_KEY, resolvedGroup);
+            } else {
+              localStorage.removeItem(PREFERRED_GROUP_STORAGE_KEY);
+            }
           } catch {
             // ignore
           }
           return next;
         });
         setOnboardingDone(true);
-        if (!isSenior) {
-          setPreferredGroupState(null);
-          try {
-            localStorage.removeItem(PREFERRED_GROUP_STORAGE_KEY);
-          } catch {
-            // ignore
-          }
-        }
       }
       if (bundle.profile?.preferredLanguage) {
         setLanguageState(bundle.profile.preferredLanguage);
@@ -593,7 +602,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (
       fbUser: FirebaseUser,
       authProvider: AuthProviderType,
-      overrides?: { fullName?: string; classId?: string; preferredLanguage?: Language }
+      overrides?: {
+        fullName?: string;
+        classId?: string;
+        preferredLanguage?: Language;
+        preferredGroup?: AcademicGroup | null;
+      }
     ): Promise<{ profile: UserProfile }> => {
       const existingPromise = inFlightFirebaseSyncRef.current.get(fbUser.uid);
       if (existingPromise) {
@@ -676,6 +690,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...(overrides?.fullName ? { fullName: overrides.fullName } : {}),
               ...(overrides?.classId ? { classId: overrides.classId } : {}),
               ...(overrides?.preferredLanguage ? { preferredLanguage: overrides.preferredLanguage } : {}),
+              ...(overrides?.preferredGroup ? { preferredGroup: overrides.preferredGroup } : {}),
+              ...(fbUser.photoURL ? { photoURL: fbUser.photoURL } : {}),
             }),
           });
 
@@ -711,6 +727,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const emailVal = (fbUser.email || '').trim().slice(0, 200);
+        const photoVal = (fbUser.photoURL || '').trim().slice(0, 1000);
         const nowIso = new Date().toISOString();
         let resolvedProfile: UserProfile;
         let fsProgress: StudentProgress[] = [];
@@ -720,18 +737,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (existingSnapData) {
           const resolvedEmail = String(existingSnapData.email || emailVal || '').trim();
+          const resolvedPhoto = String(photoVal || existingSnapData.photoURL || '').trim();
+          const resolvedClassId = String(existingSnapData.classId || serverBundle?.profile?.classId || 'class-9');
+          const isSeniorExisting = resolvedClassId === 'class-9' || resolvedClassId === 'class-10';
+          const existingGroupRaw = existingSnapData.preferredGroup || serverBundle?.profile?.preferredGroup;
+          const resolvedGroup: AcademicGroup | null =
+            isSeniorExisting &&
+            (existingGroupRaw === 'science' || existingGroupRaw === 'arts' || existingGroupRaw === 'commerce')
+              ? existingGroupRaw
+              : null;
           const resolvedProvider = (existingSnapData.authProvider as AuthProviderType) || authProvider;
           resolvedProfile = {
             uid: String(existingSnapData.uid || fbUser.uid),
             studentId: String(existingSnapData.studentId || serverBundle?.profile?.studentId || fbUser.uid),
             fullName: String(existingSnapData.fullName || fbUser.displayName || 'Student'),
-            classId: String(existingSnapData.classId || serverBundle?.profile?.classId || 'class-9'),
+            classId: resolvedClassId,
+            ...(resolvedGroup ? { preferredGroup: resolvedGroup } : {}),
             preferredLanguage: existingSnapData.preferredLanguage === 'bn' ? 'bn' : 'en',
             preferredTheme: existingSnapData.preferredTheme === 'dark' ? 'dark' : 'light',
             role: 'student',
             accountStatus: 'active',
             dailyGoalMinutes: Number(existingSnapData.dailyGoalMinutes ?? 45),
             ...(resolvedEmail ? { email: resolvedEmail } : {}),
+            ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
             authProvider: resolvedProvider,
             createdAt: toIsoSafe(existingSnapData.createdAt) || nowIso,
             updatedAt: nowIso,
@@ -739,13 +767,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             lastActiveAt: nowIso,
           };
 
-          // Update login & activity timestamps without altering classId, studentId, createdAt, role, or accountStatus
+          // Update login, activity, and profile photo timestamps without altering classId, studentId, createdAt, role, or accountStatus
           try {
             await updateDoc(userRef, {
               lastLoginAt: serverTimestamp(),
               lastActiveAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
               ...(emailVal && !existingSnapData.email ? { email: emailVal } : {}),
+              ...(photoVal && photoVal !== existingSnapData.photoURL ? { photoURL: photoVal } : {}),
               ...(!existingSnapData.authProvider ? { authProvider } : {}),
             });
           } catch {
@@ -823,17 +852,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             `ASA-${fbUser.uid.slice(0, 6)}`
           );
 
+          const isSeniorNew = cleanClassId === 'class-9' || cleanClassId === 'class-10';
+          const candidateGroup =
+            overrides?.preferredGroup ?? serverBundle?.profile?.preferredGroup ?? onboardingPrefs?.preferredGroup ?? preferredGroup ?? null;
+          const resolvedNewGroup: AcademicGroup | null =
+            isSeniorNew &&
+            (candidateGroup === 'science' || candidateGroup === 'arts' || candidateGroup === 'commerce')
+              ? candidateGroup
+              : null;
+
           resolvedProfile = {
             uid: fbUser.uid,
             studentId: generatedStudentId,
             fullName: cleanName,
             classId: cleanClassId,
+            ...(resolvedNewGroup ? { preferredGroup: resolvedNewGroup } : {}),
             preferredLanguage: prefLang,
             preferredTheme: prefTheme,
             role: 'student',
             accountStatus: 'active',
             dailyGoalMinutes: 45,
             ...(emailVal ? { email: emailVal } : {}),
+            ...(photoVal ? { photoURL: photoVal } : {}),
             authProvider,
             createdAt: serverBundle?.profile?.createdAt || nowIso,
             updatedAt: nowIso,
@@ -854,12 +894,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               studentId: generatedStudentId,
               fullName: cleanName,
               classId: cleanClassId,
+              ...(resolvedNewGroup ? { preferredGroup: resolvedNewGroup } : {}),
               preferredLanguage: prefLang,
               preferredTheme: prefTheme,
               role: 'student',
               accountStatus: 'active',
               dailyGoalMinutes: 45,
               ...(emailVal ? { email: emailVal } : {}),
+              ...(photoVal ? { photoURL: photoVal } : {}),
               authProvider,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -1441,6 +1483,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                         : 'active',
                   dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
                   ...(d.email ? { email: String(d.email) } : {}),
+                  ...(d.photoURL || fbUser.photoURL ? { photoURL: String(fbUser.photoURL || d.photoURL) } : {}),
+                  ...(d.preferredGroup === 'science' ||
+                  d.preferredGroup === 'arts' ||
+                  d.preferredGroup === 'commerce'
+                    ? { preferredGroup: d.preferredGroup }
+                    : {}),
                   ...(d.authProvider ? { authProvider: d.authProvider as AuthProviderType } : {}),
                   createdAt: toIsoSafe(d.createdAt),
                   updatedAt: toIsoSafe(d.updatedAt),
@@ -2427,7 +2475,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [preferredGroup]);
 
   const signInStudentWithGoogle = useCallback(
-    async (overrides?: { classId?: string; preferredLanguage?: Language }) => {
+    async (overrides?: {
+      classId?: string;
+      preferredLanguage?: Language;
+      preferredGroup?: AcademicGroup | null;
+    }) => {
       suppressAuthStateHydrationRef.current = true;
       try {
         const cred = await signInWithPopup(auth, googleProvider);
@@ -2602,7 +2654,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const connectFirebaseAdmin = useCallback(async () => {
-    const cred = await signInWithPopup(auth, googleProvider);
+    let cred;
+    try {
+      cred = await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      throw mapFirebaseAuthError(err, 'google');
+    }
     const fbUser = cred.user;
     const emailLower = (fbUser.email || '').trim().toLowerCase();
 
@@ -2664,7 +2721,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAdminSessionActive(true);
     setFirebaseAdminVerified(true);
     setFirebaseConnected(true);
-  }, []);
+  }, [mapFirebaseAuthError]);
 
   const disconnectFirebaseAdmin = useCallback(async () => {
     setFirebaseAdminVerified(false);
@@ -2765,7 +2822,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateUserProfile = useCallback(
     async (
       patch: Partial<
-        Pick<UserProfile, 'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes'>
+        Pick<
+          UserProfile,
+          'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes' | 'preferredGroup'
+        >
       >
     ) => {
       if (!userProfile?.uid && !firebaseUser?.uid) throw new Error('Unlock your student profile first.');
@@ -2787,11 +2847,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (patch.classId) {
         const nextClassId = patch.classId;
         const isSenior = nextClassId === 'class-9' || nextClassId === 'class-10';
+        const patchGroup: AcademicGroup | null =
+          patch.preferredGroup === 'science' ||
+          patch.preferredGroup === 'arts' ||
+          patch.preferredGroup === 'commerce'
+            ? patch.preferredGroup
+            : null;
+        const resolvedGroup: AcademicGroup | null = isSenior
+          ? patch.preferredGroup !== undefined
+            ? patchGroup
+            : preferredGroup ?? null
+          : null;
         setOnboardingPrefs((prev) => {
           const next: OnboardingPreferences = {
             fullName: patch.fullName || prev?.fullName || userProfile?.fullName || '',
             classId: nextClassId,
-            preferredGroup: isSenior ? (prev?.preferredGroup ?? preferredGroup ?? null) : null,
+            preferredGroup: isSenior ? (resolvedGroup ?? prev?.preferredGroup ?? null) : null,
           };
           try {
             localStorage.setItem(ONBOARDING_PREFS_STORAGE_KEY, JSON.stringify(next));
@@ -2817,10 +2888,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (patch.preferredTheme) setThemeState(patch.preferredTheme);
       if (firebaseUser?.uid) {
         try {
-          await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          const fsPatch: Record<string, unknown> = {
             ...patch,
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (
+            patch.preferredGroup === null ||
+            patch.preferredGroup === 'common' ||
+            (patch.classId && patch.classId !== 'class-9' && patch.classId !== 'class-10')
+          ) {
+            fsPatch.preferredGroup = deleteField();
+          }
+          await updateDoc(doc(db, 'users', firebaseUser.uid), fsPatch);
         } catch {
           // Local / backend persisted already
         }
@@ -3303,7 +3382,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (userProfile || firebaseUser) {
-        await updateUserProfile({ classId: targetClassId }).catch(() => {});
+        await updateUserProfile({
+          classId: targetClassId,
+          preferredGroup: resolvedGroup,
+        }).catch(() => {});
       }
     },
     [preferredGroup, onboardingPrefs, userProfile, firebaseUser, updateUserProfile]

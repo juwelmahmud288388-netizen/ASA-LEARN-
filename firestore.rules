@@ -29,6 +29,7 @@ service cloud.firestore {
 
     function isVerifiedUser() {
       return isSignedIn() && (
+        request.auth.token.firebase.sign_in_provider == 'google.com' ||
         request.auth.token.firebase.sign_in_provider == 'custom' ||
         request.auth.token.firebase.sign_in_provider == 'phone' ||
         request.auth.token.firebase.sign_in_provider == 'password' ||
@@ -67,7 +68,7 @@ service cloud.firestore {
     // Validation Helpers
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'studentId', 'fullName', 'classId', 'preferredLanguage', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'studentId', 'fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'role', 'accountStatus', 'bannedAt', 'dailyGoalMinutes', 'streakDays', 'lastActiveDate', 'streakHistory', 'xp', 'likesCount', 'badges', 'trophies', 'activeBorder', 'unlockedBorders', 'email', 'authProvider', 'createdAt', 'updatedAt', 'lastLoginAt', 'lastActiveAt'])
+        && data.keys().hasOnly(['uid', 'studentId', 'fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'role', 'accountStatus', 'bannedAt', 'dailyGoalMinutes', 'streakDays', 'lastActiveDate', 'streakHistory', 'xp', 'likesCount', 'badges', 'trophies', 'activeBorder', 'unlockedBorders', 'email', 'photoURL', 'preferredGroup', 'authProvider', 'createdAt', 'updatedAt', 'lastLoginAt', 'lastActiveAt'])
         && isValidId(data.uid)
         && isValidId(data.studentId)
         && isNonEmptyString(data.fullName, 120)
@@ -88,6 +89,8 @@ service cloud.firestore {
         && (!('trophies' in data) || (data.trophies is list && data.trophies.size() <= 30 && (data.trophies.size() == 0 || data.trophies[0] is string)))
         && (!('unlockedBorders' in data) || (data.unlockedBorders is list && data.unlockedBorders.size() <= 20 && (data.unlockedBorders.size() == 0 || data.unlockedBorders[0] is string)))
         && (!('email' in data) || isOptionalString(data.email, 200))
+        && (!('photoURL' in data) || isOptionalString(data.photoURL, 1000))
+        && (!('preferredGroup' in data) || data.preferredGroup in ['science', 'arts', 'commerce'])
         && (!('authProvider' in data) || data.authProvider in ['google', 'password', 'apple', 'passcode', 'phone'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
@@ -440,7 +443,7 @@ service cloud.firestore {
             && existing().accountStatus != 'banned'
             && incoming().role == existing().role
             && incoming().accountStatus == existing().accountStatus
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'dailyGoalMinutes', 'activeBorder', 'email', 'authProvider', 'lastLoginAt', 'lastActiveAt', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'classId', 'preferredLanguage', 'preferredTheme', 'dailyGoalMinutes', 'activeBorder', 'email', 'photoURL', 'preferredGroup', 'authProvider', 'lastLoginAt', 'lastActiveAt', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(uid);
 

@@ -2,9 +2,24 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "headers": [
+    {
+      "source": "/.well-known/assetlinks.json",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=300" }
+      ]
+    },
+    {
+      "source": "/manifest.webmanifest",
+      "headers": [
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" }
+      ]
+    }
+  ],
   "rewrites": [
     {
-      "source": "/((?!api/|google.*\\.html|sitemap\\.xml|robots\\.txt).*)",
+      "source": "/((?!api/|google.*\\.html|sitemap\\.xml|robots\\.txt|manifest\\.webmanifest|sw\\.js|workbox-.*\\.js|\\.well-known/|downloads/).*)",
       "destination": "/index.html"
     }
   ]

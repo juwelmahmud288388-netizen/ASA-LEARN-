@@ -338,6 +338,8 @@ interface StoredStudentRecord {
   bannedAt?: string;
   dailyGoalMinutes: number;
   email?: string;
+  photoURL?: string;
+  preferredGroup?: 'science' | 'arts' | 'commerce' | null;
   authProvider?: string;
   passcodeKey: string;
   passwordHash: string;
@@ -406,6 +408,8 @@ function sanitizeStudentProfile(rec: StoredStudentRecord) {
     accountStatus: rec.accountStatus,
     ...(rec.bannedAt ? { bannedAt: rec.bannedAt } : {}),
     ...(rec.email ? { email: rec.email } : {}),
+    ...(rec.photoURL ? { photoURL: rec.photoURL } : {}),
+    ...(rec.preferredGroup ? { preferredGroup: rec.preferredGroup } : {}),
     ...(rec.authProvider ? { authProvider: rec.authProvider } : {}),
     dailyGoalMinutes: rec.dailyGoalMinutes,
     createdAt: rec.createdAt,
@@ -2569,7 +2573,7 @@ async function startServer() {
       });
       return;
     }
-    const { fullName, classId, preferredLanguage, preferredTheme, dailyGoalMinutes } = req.body || {};
+    const { fullName, classId, preferredLanguage, preferredTheme, dailyGoalMinutes, preferredGroup } = req.body || {};
     if (typeof fullName === 'string' && fullName.trim().length >= 2) {
       const cleanNextName = fullName.trim().replace(/\s+/g, ' ').slice(0, 120);
       const isPasscodeAccount = !rec.authProvider || rec.authProvider === 'passcode';
@@ -2591,6 +2595,11 @@ async function startServer() {
     if (typeof classId === 'string' && classId.trim()) rec.classId = classId.trim();
     if (preferredLanguage === 'bn' || preferredLanguage === 'en') rec.preferredLanguage = preferredLanguage;
     if (preferredTheme === 'light' || preferredTheme === 'dark') rec.preferredTheme = preferredTheme;
+    if (preferredGroup === 'science' || preferredGroup === 'arts' || preferredGroup === 'commerce') {
+      rec.preferredGroup = preferredGroup;
+    } else if (preferredGroup === null) {
+      delete rec.preferredGroup;
+    }
     if (typeof dailyGoalMinutes === 'number' && dailyGoalMinutes >= 5 && dailyGoalMinutes <= 600) {
       rec.dailyGoalMinutes = dailyGoalMinutes;
     }
@@ -2607,6 +2616,7 @@ async function startServer() {
           preferredLanguage: rec.preferredLanguage,
           preferredTheme: rec.preferredTheme,
           dailyGoalMinutes: rec.dailyGoalMinutes,
+          ...(rec.preferredGroup ? { preferredGroup: rec.preferredGroup } : { preferredGroup: FieldValue.delete() }),
           lastActiveAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         },
@@ -2635,12 +2645,14 @@ async function startServer() {
       let fbUid = '';
       let fbEmail = '';
       let fbName = '';
+      let fbPhoto = '';
 
       try {
         const decoded = await adminAuth.verifyIdToken(idToken);
         fbUid = decoded.uid;
         fbEmail = typeof decoded.email === 'string' ? decoded.email : '';
         fbName = typeof decoded.name === 'string' ? decoded.name : '';
+        fbPhoto = typeof decoded.picture === 'string' ? decoded.picture : '';
       } catch {
         const lookupRes = await fetch(
           `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
@@ -2652,13 +2664,14 @@ async function startServer() {
         );
         if (lookupRes.ok) {
           const lookupData = (await lookupRes.json()) as {
-            users?: Array<{ localId?: string; email?: string; displayName?: string }>;
+            users?: Array<{ localId?: string; email?: string; displayName?: string; photoUrl?: string }>;
           };
           const u = lookupData.users?.[0];
           if (u?.localId) {
             fbUid = u.localId;
             fbEmail = u.email || '';
             fbName = u.displayName || '';
+            fbPhoto = u.photoUrl || '';
           }
         }
       }
@@ -2672,8 +2685,10 @@ async function startServer() {
         fullName,
         classId = 'class-9',
         preferredLanguage = 'bn',
+        preferredGroup,
         authProvider = 'google',
         email: bodyEmail,
+        photoURL: bodyPhotoURL,
       } = req.body || {};
 
       const store = loadStudentStore();
@@ -2681,9 +2696,14 @@ async function startServer() {
       let isNew = false;
       const now = new Date().toISOString();
       const resolvedEmail = String(fbEmail || bodyEmail || rec?.email || '').trim().slice(0, 200);
+      const resolvedPhoto = String(fbPhoto || bodyPhotoURL || rec?.photoURL || '').trim().slice(0, 1000);
       const validProvider = ['google', 'password', 'apple', 'passcode', 'phone'].includes(String(authProvider))
         ? String(authProvider)
         : rec?.authProvider || 'google';
+      const validBodyGroup =
+        preferredGroup === 'science' || preferredGroup === 'arts' || preferredGroup === 'commerce'
+          ? preferredGroup
+          : undefined;
 
       if (!rec) {
         // Check Firestore before creating a new record so existing Firestore students never get duplicated
@@ -2699,11 +2719,16 @@ async function startServer() {
             ]);
             const createdIso = toIsoStringSafe(d.createdAt) || now;
             const updatedIso = toIsoStringSafe(d.updatedAt) || createdIso;
+            const fsGroup =
+              d.preferredGroup === 'science' || d.preferredGroup === 'arts' || d.preferredGroup === 'commerce'
+                ? d.preferredGroup
+                : undefined;
             rec = {
               uid: fbUid,
               studentId: String(d.studentId || `ASA-${crypto.randomInt(1000, 9999)}`),
               fullName: String(d.fullName || fullName || fbName || 'Student').trim().slice(0, 120) || 'Student',
               classId: String(d.classId || classId || 'class-9'),
+              ...(fsGroup ? { preferredGroup: fsGroup } : {}),
               preferredLanguage: d.preferredLanguage === 'en' ? 'en' : 'bn',
               preferredTheme: d.preferredTheme === 'dark' ? 'dark' : 'light',
               role: 'student',
@@ -2715,6 +2740,7 @@ async function startServer() {
                     : 'active',
               ...(d.bannedAt ? { bannedAt: String(d.bannedAt) } : {}),
               ...(resolvedEmail || d.email ? { email: resolvedEmail || String(d.email) } : {}),
+              ...(resolvedPhoto || d.photoURL ? { photoURL: resolvedPhoto || String(d.photoURL) } : {}),
               authProvider: String(d.authProvider || validProvider),
               dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
               passcodeKey: '',
@@ -2741,17 +2767,21 @@ async function startServer() {
             .trim()
             .replace(/\s+/g, ' ')
             .slice(0, 120) || 'Student';
+        const resolvedClassId = String(classId || 'class-9');
+        const isSenior = resolvedClassId === 'class-9' || resolvedClassId === 'class-10';
         rec = {
           uid: fbUid,
           studentId: `ASA-${crypto.randomInt(1000, 9999)}`,
           fullName: cleanName.length >= 2 ? cleanName : 'Student',
-          classId: String(classId || 'class-9'),
+          classId: resolvedClassId,
+          ...(isSenior && validBodyGroup ? { preferredGroup: validBodyGroup } : {}),
           preferredLanguage: preferredLanguage === 'en' ? 'en' : 'bn',
           preferredTheme: 'light',
           role: 'student',
           accountStatus: 'active',
           dailyGoalMinutes: 45,
           ...(resolvedEmail ? { email: resolvedEmail } : {}),
+          ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
           authProvider: validProvider,
           passcodeKey: '',
           passwordHash: '',
@@ -2765,11 +2795,15 @@ async function startServer() {
           quizAttempts: [],
         };
       } else {
-        // Also check remote Firestore accountStatus in case banned remotely
+        // Also check remote Firestore accountStatus so remote ban or unban stays in sync
         try {
           const fsSnap = await adminDb.collection('users').doc(fbUid).get();
-          if (fsSnap.exists && fsSnap.data()?.accountStatus === 'banned') {
-            rec.accountStatus = 'banned';
+          if (fsSnap.exists) {
+            const fsStatus = fsSnap.data()?.accountStatus;
+            if (fsStatus === 'banned' || fsStatus === 'suspended' || fsStatus === 'active') {
+              rec.accountStatus = fsStatus;
+              if (fsStatus === 'active') delete rec.bannedAt;
+            }
           }
         } catch {
           // ignore
@@ -2791,6 +2825,7 @@ async function startServer() {
       rec.lastActiveAt = now;
       rec.updatedAt = now;
       if (resolvedEmail && !rec.email) rec.email = resolvedEmail;
+      if (resolvedPhoto) rec.photoURL = resolvedPhoto;
       if (!rec.authProvider) rec.authProvider = validProvider;
       store[fbUid] = rec;
       saveStudentStore(store);
@@ -4095,6 +4130,26 @@ Include bilingual English & natural Unicode Bangla titles/descriptions for 1 cha
 
   // Vite dev middleware or static dist serving
   if (process.env.NODE_ENV !== 'production') {
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (
+        req.method === 'GET' &&
+        (req.path.startsWith('/downloads/') || (req.path.endsWith('.apk') && !req.path.startsWith('/src/')))
+      ) {
+        const cleanRel = req.path.replace(/^\/+/, '');
+        const publicCandidate = path.resolve(process.cwd(), 'public', cleanRel);
+        if (fs.existsSync(publicCandidate) && fs.statSync(publicCandidate).isFile()) {
+          if (publicCandidate.endsWith('.apk')) {
+            res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+          }
+          res.sendFile(publicCandidate);
+          return;
+        }
+        res.status(404).json({ error: 'APK file not found.' });
+        return;
+      }
+      next();
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
@@ -4146,8 +4201,26 @@ Include bilingual English & natural Unicode Bangla titles/descriptions for 1 cha
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req: Request, res: Response) => {
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.apk')) {
+            res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+          }
+        },
+      })
+    );
+    app.get('*', (req: Request, res: Response) => {
+      if (
+        req.path.startsWith('/downloads/') ||
+        req.path.startsWith('/.well-known/') ||
+        req.path.endsWith('.apk') ||
+        req.path === '/manifest.webmanifest' ||
+        req.path === '/sw.js'
+      ) {
+        res.status(404).json({ error: 'File not found.' });
+        return;
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

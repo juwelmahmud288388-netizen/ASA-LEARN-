@@ -82,6 +82,13 @@ export const StudentDashboard: React.FC = () => {
   const [groupId, setGroupId] = useState<AcademicGroup>(preferredGroup || 'science');
   const [dailyGoal, setDailyGoal] = useState(userProfile?.dailyGoalMinutes || 45);
   const [profileSaved, setProfileSaved] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  const studentPhotoUrl = userProfile?.photoURL || firebaseUser?.photoURL || '';
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [studentPhotoUrl]);
 
   useEffect(() => {
     if (userProfile) {
@@ -233,8 +240,8 @@ export const StudentDashboard: React.FC = () => {
           </h1>
           <p className="mt-2 text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
             {language === 'bn'
-              ? 'Google, Email বা Apple দিয়ে সাইন ইন কিংবা নতুন অ্যাকাউন্ট তৈরি করে আপনার পাঠ অগ্রগতি, নোট ও বুকমার্ক সংরক্ষণ করুন।'
-              : 'Sign in or create an account with Google, Email, or Apple to save lesson progress, study notes, and bookmarks.'}
+              ? 'Google অ্যাকাউন্ট দিয়ে সাইন ইন বা নতুন অ্যাকাউন্ট তৈরি করে আপনার পাঠ অগ্রগতি, নোট ও বুকমার্ক সংরক্ষণ করুন।'
+              : 'Sign in or create an account with Google to save lesson progress, study notes, and bookmarks.'}
           </p>
           <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <button
@@ -260,10 +267,12 @@ export const StudentDashboard: React.FC = () => {
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     const isFormSenior = classId === 'class-9' || classId === 'class-10';
-    setPreferredGroup(isFormSenior ? groupId : null);
+    const resolvedGroup = isFormSenior ? groupId : null;
+    setPreferredGroup(resolvedGroup);
     await updateUserProfile({
       fullName: fullName || userProfile?.fullName,
       classId,
+      preferredGroup: resolvedGroup,
       dailyGoalMinutes: Number(dailyGoal) || 45,
     });
     setProfileSaved(true);
@@ -331,9 +340,19 @@ export const StudentDashboard: React.FC = () => {
         <div className="glass-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <div
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#172554] font-display text-base font-extrabold text-white dark:bg-slate-800 dark:text-[#BFE8FF]"
+              className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#172554] font-display text-base font-extrabold text-white dark:bg-slate-800 dark:text-[#BFE8FF]"
             >
-              {(userProfile?.fullName || 'S').charAt(0).toUpperCase()}
+              {studentPhotoUrl && !avatarFailed ? (
+                <img
+                  src={studentPhotoUrl}
+                  alt={userProfile?.fullName || 'Student'}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                (userProfile?.fullName || 'S').charAt(0).toUpperCase()
+              )}
             </div>
             <div className="min-w-0">
               <p className="truncate font-display text-sm font-bold text-[#172033] dark:text-white">
@@ -378,9 +397,19 @@ export const StudentDashboard: React.FC = () => {
         <aside className="glass-surface hidden h-fit rounded-3xl p-5 lg:block lg:col-span-3">
           <div className="flex items-center gap-3 border-b border-[#172554]/10 pb-4 dark:border-white/10">
             <div
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#172554] font-display text-lg font-extrabold text-white dark:bg-slate-800 dark:text-[#BFE8FF]"
+              className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-[#172554] font-display text-lg font-extrabold text-white dark:bg-slate-800 dark:text-[#BFE8FF]"
             >
-              {(userProfile?.fullName || 'S').charAt(0).toUpperCase()}
+              {studentPhotoUrl && !avatarFailed ? (
+                <img
+                  src={studentPhotoUrl}
+                  alt={userProfile?.fullName || 'Student'}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                (userProfile?.fullName || 'S').charAt(0).toUpperCase()
+              )}
             </div>
             <div className="min-w-0">
               <p className="truncate font-display text-sm font-bold text-[#172033] dark:text-white">

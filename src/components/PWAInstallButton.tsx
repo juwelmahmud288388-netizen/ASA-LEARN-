@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { CheckCircle2, Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { t } from '../i18n/translations';
+import { resolveSafeApkDownload } from '../lib/apkAsset';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -39,7 +40,9 @@ export const PWAInstallButton: React.FC<{
   className?: string;
   compact?: boolean;
 }> = ({ className = '', compact = false }) => {
-  const { language } = useApp();
+  const { language, appSettings } = useApp();
+  const apkVersion = (appSettings.branding.androidApkVersion || '').trim();
+  const apkDownload = resolveSafeApkDownload(appSettings.branding.androidApkUrl, apkVersion);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(sharedDeferredPrompt);
   const [isInstalled, setIsInstalled] = useState(sharedIsInstalled);
   const [isIOS, setIsIOS] = useState(false);
@@ -57,6 +60,15 @@ export const PWAInstallButton: React.FC<{
       promptListeners.delete(syncState);
     };
   }, []);
+
+  useEffect(() => {
+    if (!showInstallPopup) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowInstallPopup(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showInstallPopup]);
 
   if (isInstalled) return null;
 
@@ -192,6 +204,35 @@ export const PWAInstallButton: React.FC<{
                   </ol>
                 )}
               </div>
+
+              {apkDownload && !isIOS && (
+                <div className="mt-3 rounded-2xl border border-[#263B91]/20 bg-[#E7F5FF]/70 p-3.5 dark:border-[#BFE8FF]/20 dark:bg-slate-800/75">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div>
+                      <p className="text-xs font-bold text-[#172554] dark:text-[#BFE8FF]">
+                        {language === 'bn' ? 'অ্যান্ড্রয়েড APK ফাইল' : 'Android APK Package'}
+                        {apkVersion ? ` (${apkVersion})` : ''}
+                      </p>
+                      <p className="text-[11px] text-[#64748B] dark:text-slate-400">
+                        {language === 'bn'
+                          ? 'অ্যান্ড্রয়েড ফোনে সরাসরি ইনস্টল করতে APK ডাউনলোড করুন'
+                          : 'Download the Android .apk installer directly to your phone'}
+                      </p>
+                    </div>
+                    <a
+                      href={apkDownload.url}
+                      download={apkDownload.fileName}
+                      {...(apkDownload.isExternal
+                        ? { target: '_blank', rel: 'noopener noreferrer' }
+                        : {})}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#172554] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
+                    >
+                      <Smartphone className="h-3.5 w-3.5" />
+                      <span>{language === 'bn' ? 'APK ডাউনলোড' : 'Download APK'}</span>
+                    </a>
+                  </div>
+                </div>
+              )}
 
               <div className="mt-5 flex justify-end">
                 <button

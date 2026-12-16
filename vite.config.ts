@@ -6,6 +6,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    assetsInclude: ['**/*.apk'],
     plugins: [
       react(),
       tailwindcss(),
@@ -19,6 +20,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
+          id: '/',
           name: 'ASA,LEARN – Smart Learning Platform for Class 6–10',
           short_name: 'ASA,LEARN',
           description:
@@ -31,17 +33,19 @@ export default defineConfig(() => {
           start_url: '/',
           icons: [
             {
-              src: 'pwa-192x192.png',
+              src: '/pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
+              purpose: 'any',
             },
             {
-              src: 'pwa-512x512.png',
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
+              purpose: 'any',
             },
             {
-              src: 'pwa-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -50,9 +54,19 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/google[^/]*\.html$/, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/google[^/]*\.html$/,
+            /^\/sitemap\.xml$/,
+            /^\/robots\.txt$/,
+            /^\/manifest\.webmanifest$/,
+            /^\/sw\.js$/,
+            /^\/workbox-.*\.js$/,
+            /^\/\.well-known\//,
+            /\.apk$/i,
+          ],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          globIgnores: ['**/google*.html'],
+          globIgnores: ['**/google*.html', '**/*.apk'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -68,7 +82,8 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
+          type: 'module',
         },
       }),
     ],

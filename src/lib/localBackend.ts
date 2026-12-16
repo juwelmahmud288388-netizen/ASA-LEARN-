@@ -353,7 +353,7 @@ export function localUpdateStudentProfile(
   patch: Partial<
     Pick<
       UserProfile,
-      'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes'
+      'fullName' | 'classId' | 'preferredLanguage' | 'preferredTheme' | 'dailyGoalMinutes' | 'preferredGroup'
     >
   >
 ): UserProfile | null {
@@ -381,16 +381,26 @@ export function localUpdateStudentProfile(
   }
 
   const now = new Date().toISOString();
-  bundle.profile = {
+  const nextProfile: UserProfile = {
     ...bundle.profile,
     ...(cleanNextName && cleanNextName.length >= 2 ? { fullName: cleanNextName.slice(0, 120) } : {}),
     ...(patch.classId !== undefined ? { classId: patch.classId } : {}),
     ...(patch.preferredLanguage !== undefined ? { preferredLanguage: patch.preferredLanguage } : {}),
     ...(patch.preferredTheme !== undefined ? { preferredTheme: patch.preferredTheme } : {}),
     ...(patch.dailyGoalMinutes !== undefined ? { dailyGoalMinutes: patch.dailyGoalMinutes } : {}),
+    ...(patch.preferredGroup !== undefined && patch.preferredGroup !== null
+      ? { preferredGroup: patch.preferredGroup }
+      : {}),
     lastActiveAt: now,
     updatedAt: now,
   };
+  if (
+    patch.preferredGroup === null ||
+    (patch.classId !== undefined && patch.classId !== 'class-9' && patch.classId !== 'class-10')
+  ) {
+    delete nextProfile.preferredGroup;
+  }
+  bundle.profile = nextProfile;
   map[activeUid] = bundle;
   saveStudentsMap(map);
   return bundle.profile;

@@ -78,6 +78,7 @@ import {
   localSyncStudentAccountStatus,
   localToggleAdminActive,
 } from '../lib/localBackend';
+import { getBundledSrcApk, validateApkUrlInput } from '../lib/apkAsset';
 import { safeJsonFetch, shouldFallbackToLocal } from '../lib/safeFetch';
 import { BRAND_LOGO_PATH, createClientId, extractYouTubeId, formatDateTime, formatTimestamp, getLogoContrastClass } from '../lib/utils';
 import { getAdminAuthHeaders, useApp } from '../context/AppContext';
@@ -518,20 +519,28 @@ export const AdminDashboard: React.FC = () => {
             const fsCompleted = completedCountByUid.get(uid) || 0;
             const fsQuizCount = quizCountByUid.get(uid) || 0;
 
+            const pickNewestIso = (a?: string, b?: string) => {
+              if (!a) return b || undefined;
+              if (!b) return a || undefined;
+              return new Date(b).getTime() >= new Date(a).getTime() ? b : a;
+            };
             const existing = byUid.get(uid);
             if (existing) {
+              const exUpdated = toIsoSafe(existing.updatedAt);
+              const exLastLogin = toIsoSafe(existing.lastLoginAt);
+              const exLastActive = toIsoSafe(existing.lastActiveAt);
               byUid.set(uid, {
                 ...existing,
                 ...(fsEmail && !existing.email ? { email: fsEmail } : {}),
                 ...(fsProvider && !existing.authProvider ? { authProvider: fsProvider } : {}),
-                accountStatus: existing.accountStatus === 'banned' || fsStatus === 'banned' ? 'banned' : fsStatus,
-                ...(d.bannedAt ? { bannedAt: toIsoSafe(d.bannedAt) } : {}),
+                accountStatus: fsStatus,
+                ...(fsStatus === 'banned' && d.bannedAt ? { bannedAt: toIsoSafe(d.bannedAt) } : { bannedAt: undefined }),
                 completedLessonsCount: Math.max(Number(existing.completedLessonsCount || 0), fsCompleted),
                 quizAttemptsCount: Math.max(Number(existing.quizAttemptsCount || 0), fsQuizCount),
                 createdAt: existing.createdAt || fsCreated,
-                updatedAt: existing.updatedAt || fsUpdated,
-                lastLoginAt: existing.lastLoginAt || fsLastLogin || undefined,
-                lastActiveAt: existing.lastActiveAt || fsLastActive || undefined,
+                updatedAt: pickNewestIso(exUpdated, fsUpdated) || existing.updatedAt || fsUpdated,
+                lastLoginAt: pickNewestIso(exLastLogin, fsLastLogin),
+                lastActiveAt: pickNewestIso(exLastActive, fsLastActive),
               });
               return;
             }
@@ -1998,8 +2007,27 @@ export const AdminDashboard: React.FC = () => {
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    const rawApkUrl = (draftSettings.branding.androidApkUrl || '').trim();
+    const apkValidation = validateApkUrlInput(rawApkUrl);
+    if (rawApkUrl && !apkValidation.valid) {
+      notify(apkValidation.reason || 'Invalid Android APK URL.');
+      return;
+    }
+    const normalizedSettings: AppSettings = {
+      ...draftSettings,
+      branding: {
+        ...draftSettings.branding,
+        androidApkUrl: rawApkUrl
+          ? apkValidation.isSrcMatch
+            ? rawApkUrl
+            : apkValidation.normalized || rawApkUrl
+          : '',
+        androidApkVersion: (draftSettings.branding.androidApkVersion || '').trim(),
+      },
+    };
+    setDraftSettings(normalizedSettings);
     await persistSettingsObject(
-      draftSettings,
+      normalizedSettings,
       language === 'bn' ? 'ওয়েবসাইট সেটিংস সেভ ও লাইভ হয়েছে!' : 'All website customizations & contacts saved live!'
     );
   };
@@ -5464,6 +5492,100 @@ export const AdminDashboard: React.FC = () => {
                       className="rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2.5 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
                     />
                   </div>
+
+                  {/* Android APK Download Link & Version */}
+                  {(() => {
+                    const bundledApk = getBundledSrcApk();
+                    const apkInputVal = (draftSettings.branding.androidApkUrl || '').trim();
+                    const apkCheck = validateApkUrlInput(apkInputVal);
+                    return (
+                      <div className="rounded-2xl border border-[#172554]/10 bg-[#F5F9FF]/75 p-4 dark:border-white/10 dark:bg-slate-900/55">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-[#172554] dark:text-[#BFE8FF]">
+                            {language === 'bn'
+                              ? 'Android APK ডাউনলোড লিংক (ঐচ্ছিক)'
+                              : 'Android APK Download Link (Optional)'}
+                          </p>
+                          {bundledApk && (
+                            <span className="rounded-lg bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                              {language === 'bn'
+                                ? `src ফোল্ডারে APK পাওয়া গেছে: ${bundledApk.fileName}`
+                                : `Bundled in src: ${bundledApk.fileName}`}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">
+                          {language === 'bn'
+                            ? 'আপনি APK ফাইল src/ বা public/downloads/-এ রাখলে অথবা Google Drive/GitHub Release লিংক দিলে এখানে লিখুন — Install App পপআপে শিক্ষার্থীরা সরাসরি APK ডাউনলোড করতে পারবে।'
+                            : 'Host your .apk in src/, public/downloads/asa-learn.apk, or paste a Google Drive / GitHub Release URL so students can download the APK from Install App.'}
+                        </p>
+                        <div className="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <input
+                            type="text"
+                            value={draftSettings.branding.androidApkUrl || ''}
+                            onChange={(e) =>
+                              setDraftSettings({
+                                ...draftSettings,
+                                branding: { ...draftSettings.branding, androidApkUrl: e.target.value },
+                              })
+                            }
+                            placeholder={
+                              bundledApk
+                                ? `Auto: ${bundledApk.sourcePath} (or paste custom URL)`
+                                : 'https://... or /downloads/asa-learn.apk'
+                            }
+                            className={`sm:col-span-2 rounded-xl border bg-white px-3.5 py-2.5 text-xs dark:bg-slate-800 dark:text-white ${
+                              apkInputVal && !apkCheck.valid
+                                ? 'border-red-500/60'
+                                : 'border-[#172554]/15 dark:border-white/15'
+                            }`}
+                          />
+                          <input
+                            type="text"
+                            value={draftSettings.branding.androidApkVersion || ''}
+                            onChange={(e) =>
+                              setDraftSettings({
+                                ...draftSettings,
+                                branding: { ...draftSettings.branding, androidApkVersion: e.target.value },
+                              })
+                            }
+                            placeholder="Version (e.g. v1.0.0)"
+                            className="rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2.5 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                          />
+                        </div>
+                        {apkInputVal && !apkCheck.valid && (
+                          <p className="mt-1.5 text-[11px] font-semibold text-red-600 dark:text-red-400">
+                            {apkCheck.reason}
+                          </p>
+                        )}
+                        {apkInputVal && apkCheck.valid && apkCheck.normalized && (
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                              {language === 'bn'
+                                ? 'সঠিক APK লিংক সেট করা হয়েছে'
+                                : 'Valid APK download link ready'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraftSettings({
+                                  ...draftSettings,
+                                  branding: {
+                                    ...draftSettings.branding,
+                                    androidApkUrl: '',
+                                    androidApkVersion: '',
+                                  },
+                                })
+                              }
+                              className="font-semibold text-[#64748B] hover:text-red-600 dark:text-slate-400"
+                            >
+                              {language === 'bn' ? 'মুছুন' : 'Clear'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="grid grid-cols-2 gap-4 text-xs sm:grid-cols-4">
                     <label className="block font-semibold">

@@ -50,6 +50,8 @@
         "activeBorder": { "type": "string", "maxLength": 64 },
         "unlockedBorders": { "type": "array" },
         "email": { "type": "string", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "preferredGroup": { "type": "string", "enum": ["science", "arts", "commerce"] },
         "authProvider": { "type": "string", "enum": ["google", "password", "apple", "passcode", "phone"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },

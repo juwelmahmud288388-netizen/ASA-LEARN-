@@ -53,6 +53,8 @@ export interface UserProfile {
   dailyGoalMinutes?: number;
   phoneNumber?: string;
   email?: string;
+  photoURL?: string;
+  preferredGroup?: SubjectGroup | null;
   authProvider?: AuthProviderType;
   createdAt: unknown;
   updatedAt: unknown;
@@ -290,6 +292,8 @@ export interface AppSettings {
     contacts?: ContactEntry[];
     footerTextEn: string;
     footerTextBn: string;
+    androidApkUrl?: string;
+    androidApkVersion?: string;
   };
   theme: {
     primaryNavy: string;
