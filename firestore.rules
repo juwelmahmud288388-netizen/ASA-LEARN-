@@ -123,6 +123,25 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidVisitorRecord(data) {
+      return data.keys().hasAll(['visitorId', 'firstSeenAt', 'lastActiveAt', 'visitCount', 'pageViews', 'lastPath', 'deviceType', 'browser', 'language', 'viewerStatus'])
+        && data.keys().hasOnly(['visitorId', 'firstSeenAt', 'lastActiveAt', 'visitCount', 'pageViews', 'lastPath', 'deviceType', 'browser', 'language', 'viewerStatus', 'linkedUid', 'linkedStudentId', 'linkedName', 'source'])
+        && isValidId(data.visitorId)
+        && data.firstSeenAt is timestamp
+        && data.lastActiveAt is timestamp
+        && data.visitCount is int && data.visitCount >= 1 && data.visitCount <= 1000000
+        && data.pageViews is int && data.pageViews >= 1 && data.pageViews <= 10000000
+        && isNonEmptyString(data.lastPath, 240)
+        && data.deviceType in ['mobile', 'tablet', 'desktop']
+        && isNonEmptyString(data.browser, 80)
+        && data.language in ['bn', 'en']
+        && data.viewerStatus in ['guest', 'student']
+        && (!('linkedUid' in data) || isValidId(data.linkedUid))
+        && (!('linkedStudentId' in data) || isOptionalString(data.linkedStudentId, 40))
+        && (!('linkedName' in data) || isOptionalString(data.linkedName, 120))
+        && (!('source' in data) || isOptionalString(data.source, 64));
+    }
+
     function isValidClass(data) {
       return data.keys().hasAll(['classId', 'title', 'titleBn', 'order', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['classId', 'title', 'titleBn', 'description', 'descriptionBn', 'order', 'status', 'createdAt', 'updatedAt'])
@@ -640,6 +659,35 @@ service cloud.firestore {
         && incoming().studentUid == existing().studentUid
         && incoming().createdAt == existing().createdAt;
       allow delete: if isAdmin() && isValidId(notifId);
+    }
+
+    match /visitors/{visitorId} {
+      allow get: if isValidId(visitorId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(visitorId)
+        && isValidVisitorRecord(incoming())
+        && incoming().visitorId == visitorId
+        && incoming().firstSeenAt == request.time
+        && incoming().lastActiveAt == request.time
+        && incoming().visitCount == 1
+        && incoming().pageViews == 1
+        && (incoming().viewerStatus == 'guest'
+          ? !('linkedUid' in incoming())
+          : (isSignedIn() && 'linkedUid' in incoming() && incoming().linkedUid == request.auth.uid));
+      allow update: if isValidId(visitorId)
+        && isValidVisitorRecord(incoming())
+        && incoming().visitorId == existing().visitorId
+        && incoming().firstSeenAt == existing().firstSeenAt
+        && incoming().lastActiveAt == request.time
+        && incoming().visitCount >= existing().visitCount
+        && incoming().visitCount <= existing().visitCount + 1
+        && incoming().pageViews >= existing().pageViews
+        && incoming().pageViews <= existing().pageViews + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveAt', 'visitCount', 'pageViews', 'lastPath', 'deviceType', 'browser', 'language', 'viewerStatus', 'linkedUid', 'linkedStudentId', 'linkedName'])
+        && (!('linkedUid' in incoming())
+          || (isSignedIn() && incoming().linkedUid == request.auth.uid)
+          || ('linkedUid' in existing() && incoming().linkedUid == existing().linkedUid));
+      allow delete: if isAdmin() && isValidId(visitorId);
     }
   }
 }

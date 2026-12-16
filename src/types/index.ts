@@ -356,3 +356,23 @@ export interface StudentSignupNotification {
   createdAt: string;
 }
 
+export type VisitorDeviceType = 'mobile' | 'tablet' | 'desktop';
+export type ViewerStatus = 'guest' | 'student';
+
+export interface VisitorRecord {
+  visitorId: string;
+  firstSeenAt: unknown;
+  lastActiveAt: unknown;
+  visitCount: number;
+  pageViews: number;
+  lastPath: string;
+  deviceType: VisitorDeviceType;
+  browser: string;
+  language: Language;
+  viewerStatus: ViewerStatus;
+  linkedUid?: string;
+  linkedStudentId?: string;
+  linkedName?: string;
+  source?: string;
+}
+

@@ -411,6 +411,28 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["notifId", "studentUid", "studentId", "fullName", "classId", "source", "read", "createdAt"]
+    },
+    "VisitorRecord": {
+      "title": "VisitorRecord",
+      "description": "Deduplicated site visitor and viewer activity record with optional linked student identity.",
+      "type": "object",
+      "properties": {
+        "visitorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "firstSeenAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "visitCount": { "type": "integer" },
+        "pageViews": { "type": "integer" },
+        "lastPath": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "deviceType": { "type": "string", "enum": ["mobile", "tablet", "desktop"] },
+        "browser": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "language": { "type": "string", "enum": ["bn", "en"] },
+        "viewerStatus": { "type": "string", "enum": ["guest", "student"] },
+        "linkedUid": { "type": "string", "maxLength": 128 },
+        "linkedStudentId": { "type": "string", "maxLength": 40 },
+        "linkedName": { "type": "string", "maxLength": 120 },
+        "source": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["visitorId", "firstSeenAt", "lastActiveAt", "visitCount", "pageViews", "lastPath", "deviceType", "browser", "language", "viewerStatus"]
     }
   },
   "firestore": {
@@ -517,6 +539,10 @@
     "/studentNotifications/{notifId}": {
       "schema": { "$ref": "#/entities/StudentSignupNotification" },
       "description": "Admin notifications when new student accounts are registered."
+    },
+    "/visitors/{visitorId}": {
+      "schema": { "$ref": "#/entities/VisitorRecord" },
+      "description": "Site visitor and viewer activity tracking for Admin Portal analytics and management."
     }
   }
 }

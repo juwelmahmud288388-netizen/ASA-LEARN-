@@ -20,19 +20,23 @@ import {
   EyeOff,
   FileText,
   FolderPlus,
+  Globe,
   History,
   Image,
   KeyRound,
   Lock,
   LogOut,
   Megaphone,
+  Monitor,
   Palette,
   Pencil,
   Phone,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Sparkles,
+  Tablet,
   Trash2,
   UserCheck,
   UserPlus,
@@ -46,6 +50,7 @@ import {
 import { motion } from 'motion/react';
 import {
   collection,
+  deleteDoc,
   deleteField,
   doc,
   getDocs,
@@ -63,7 +68,9 @@ import { db } from '../lib/firebase';
 import { GROUP_OPTIONS } from '../lib/subjectIcons';
 import {
   localAddAdmin,
+  localAdminClearVisitors,
   localAdminListStudents,
+  localAdminListVisitors,
   localAdminRemoveStudent,
   localAdminSetStudentBan,
   localAdminToggleStudentStatus,
@@ -99,9 +106,10 @@ import type {
   StudentSignupNotification,
   SubjectGroup,
   UserProfile,
+  VisitorRecord,
 } from '../types';
 
-type AdminTab = 'overview' | 'videos' | 'curriculum' | 'admins' | 'students' | 'student_management' | 'customize';
+type AdminTab = 'overview' | 'videos' | 'curriculum' | 'admins' | 'students' | 'student_management' | 'visitors' | 'customize';
 type CurriculumEntity = 'subject' | 'class' | 'chapter' | 'announcement' | 'category';
 
 interface AdminStudentRow extends UserProfile {
@@ -207,9 +215,19 @@ export const AdminDashboard: React.FC = () => {
   const [mgmtSearch, setMgmtSearch] = useState('');
   const [mgmtClassFilter, setMgmtClassFilter] = useState('all');
   const [mgmtStatusFilter, setMgmtStatusFilter] = useState<'all' | 'active' | 'banned' | 'suspended'>('all');
+  const [mgmtProviderFilter, setMgmtProviderFilter] = useState<'all' | 'google' | 'password' | 'passcode'>('all');
   const [banBusyUid, setBanBusyUid] = useState<string | null>(null);
   const [selectedMgmtStudent, setSelectedMgmtStudent] = useState<AdminStudentRow | null>(null);
   const [selectedMgmtDetailsLoading, setSelectedMgmtDetailsLoading] = useState(false);
+
+  // Site Viewers / Visitors Management
+  const [visitors, setVisitors] = useState<VisitorRecord[]>([]);
+  const [visitorSearch, setVisitorSearch] = useState('');
+  const [visitorStatusFilter, setVisitorStatusFilter] = useState<'all' | 'guest' | 'student'>('all');
+  const [visitorDeviceFilter, setVisitorDeviceFilter] = useState<'all' | 'mobile' | 'tablet' | 'desktop'>('all');
+  const [confirmClearVisitorsMode, setConfirmClearVisitorsMode] = useState<'older_than_7d' | 'all' | null>(null);
+  const [confirmDeleteVisitorId, setConfirmDeleteVisitorId] = useState<string | null>(null);
+  const [visitorsActionBusy, setVisitorsActionBusy] = useState(false);
 
   // Curriculum creation & editing
   const [entityType, setEntityType] = useState<CurriculumEntity>('subject');
@@ -350,7 +368,7 @@ export const AdminDashboard: React.FC = () => {
     if (!isAdmin) return;
     try {
       const headers = getAdminAuthHeaders();
-      const [healthRes, studentsRes, adminsRes] = await Promise.all([
+      const [healthRes, studentsRes, adminsRes, visitorsRes] = await Promise.all([
         safeJsonFetch<{ ok?: boolean; geminiConfigured?: boolean }>('/api/health', {
           credentials: 'include',
           headers,
@@ -367,11 +385,76 @@ export const AdminDashboard: React.FC = () => {
           credentials: 'include',
           headers,
         }),
+        safeJsonFetch<{ visitors?: VisitorRecord[] }>('/api/admin/visitors', {
+          credentials: 'include',
+          headers,
+        }),
       ]);
       if (healthRes.ok && healthRes.data) {
         setHealthInfo(healthRes.data);
       } else if (shouldFallbackToLocal(healthRes)) {
         setHealthInfo({ ok: true, geminiConfigured: false });
+      }
+
+      const toIsoSafe = (val: unknown): string => {
+        if (!val) return '';
+        if (typeof val === 'string') return val;
+        if (typeof val === 'number') return new Date(val).toISOString();
+        if (typeof val === 'object' && val !== null) {
+          const obj = val as { toDate?: () => Date; seconds?: number; _seconds?: number };
+          if (typeof obj.toDate === 'function') return obj.toDate().toISOString();
+          const sec = obj.seconds ?? obj._seconds;
+          if (typeof sec === 'number') return new Date(sec * 1000).toISOString();
+        }
+        return '';
+      };
+
+      const mergeVisitorList = (incomingList: VisitorRecord[], targetMap: Map<string, VisitorRecord>) => {
+        incomingList.forEach((v) => {
+          if (!v?.visitorId) return;
+          const vFirst = toIsoSafe(v.firstSeenAt);
+          const vLast = toIsoSafe(v.lastActiveAt) || vFirst;
+          const prev = targetMap.get(v.visitorId);
+          if (!prev) {
+            targetMap.set(v.visitorId, {
+              ...v,
+              firstSeenAt: vFirst,
+              lastActiveAt: vLast,
+              visitCount: Math.max(1, Number(v.visitCount || 1)),
+              pageViews: Math.max(1, Number(v.pageViews || 1)),
+            });
+            return;
+          }
+          const prevFirst = toIsoSafe(prev.firstSeenAt);
+          const prevLast = toIsoSafe(prev.lastActiveAt);
+          const useIncomingLatest = new Date(vLast || 0).getTime() >= new Date(prevLast || 0).getTime();
+          targetMap.set(v.visitorId, {
+            ...prev,
+            firstSeenAt:
+              prevFirst && vFirst
+                ? new Date(vFirst).getTime() < new Date(prevFirst).getTime()
+                  ? vFirst
+                  : prevFirst
+                : prevFirst || vFirst,
+            lastActiveAt: useIncomingLatest ? vLast : prevLast,
+            visitCount: Math.max(Number(prev.visitCount || 1), Number(v.visitCount || 1)),
+            pageViews: Math.max(Number(prev.pageViews || 1), Number(v.pageViews || 1)),
+            lastPath: useIncomingLatest ? v.lastPath || prev.lastPath : prev.lastPath,
+            deviceType: useIncomingLatest ? v.deviceType || prev.deviceType : prev.deviceType,
+            browser: useIncomingLatest ? v.browser || prev.browser : prev.browser,
+            language: useIncomingLatest ? v.language || prev.language : prev.language,
+            viewerStatus: prev.viewerStatus === 'student' || v.viewerStatus === 'student' ? 'student' : 'guest',
+            linkedUid: v.linkedUid || prev.linkedUid,
+            linkedStudentId: v.linkedStudentId || prev.linkedStudentId,
+            linkedName: v.linkedName || prev.linkedName,
+          });
+        });
+      };
+
+      const visitorMap = new Map<string, VisitorRecord>();
+      mergeVisitorList(localAdminListVisitors(), visitorMap);
+      if (visitorsRes.ok && visitorsRes.data && Array.isArray(visitorsRes.data.visitors)) {
+        mergeVisitorList(visitorsRes.data.visitors, visitorMap);
       }
 
       let mergedStudents: AdminStudentRow[] = [];
@@ -409,25 +492,43 @@ export const AdminDashboard: React.FC = () => {
 
       if (hasFirestoreAdminAuth) {
         try {
-          const toIsoSafe = (val: unknown): string => {
-            if (!val) return '';
-            if (typeof val === 'string') return val;
-            if (typeof val === 'number') return new Date(val).toISOString();
-            if (typeof val === 'object' && val !== null) {
-              const obj = val as { toDate?: () => Date; seconds?: number; _seconds?: number };
-              if (typeof obj.toDate === 'function') return obj.toDate().toISOString();
-              const sec = obj.seconds ?? obj._seconds;
-              if (typeof sec === 'number') return new Date(sec * 1000).toISOString();
-            }
-            return '';
-          };
-          const [snap, notifSnap, progAllSnap, quizAllSnap, logsSnap] = await Promise.all([
+          const [snap, notifSnap, progAllSnap, quizAllSnap, logsSnap, visitorsSnap] = await Promise.all([
             getDocs(query(collection(db, 'users'), where('role', '==', 'student'))),
             getDocs(collection(db, 'studentNotifications')).catch(() => null),
             getDocs(collection(db, 'studentProgress')).catch(() => null),
             getDocs(collection(db, 'quizAttempts')).catch(() => null),
             getDocs(query(collection(db, 'activityLogs'), orderBy('timestamp', 'desc'), limit(60))).catch(() => null),
+            getDocs(query(collection(db, 'visitors'), orderBy('lastActiveAt', 'desc'), limit(250))).catch(() => null),
           ]);
+
+          if (visitorsSnap) {
+            const fsVisitors: VisitorRecord[] = [];
+            visitorsSnap.forEach((vDoc) => {
+              const vd = vDoc.data() as Record<string, unknown>;
+              const visitorId = String(vd.visitorId || vDoc.id);
+              if (!visitorId) return;
+              const deviceRaw = String(vd.deviceType || 'desktop');
+              const deviceType: VisitorRecord['deviceType'] =
+                deviceRaw === 'mobile' || deviceRaw === 'tablet' ? deviceRaw : 'desktop';
+              fsVisitors.push({
+                visitorId,
+                firstSeenAt: toIsoSafe(vd.firstSeenAt) || toIsoSafe(vd.lastActiveAt),
+                lastActiveAt: toIsoSafe(vd.lastActiveAt) || toIsoSafe(vd.firstSeenAt),
+                visitCount: Math.max(1, Number(vd.visitCount || 1)),
+                pageViews: Math.max(1, Number(vd.pageViews || 1)),
+                lastPath: String(vd.lastPath || '/'),
+                deviceType,
+                browser: String(vd.browser || 'Browser'),
+                language: vd.language === 'en' ? 'en' : 'bn',
+                viewerStatus: vd.viewerStatus === 'student' ? 'student' : 'guest',
+                ...(vd.linkedUid ? { linkedUid: String(vd.linkedUid) } : {}),
+                ...(vd.linkedStudentId ? { linkedStudentId: String(vd.linkedStudentId) } : {}),
+                ...(vd.linkedName ? { linkedName: String(vd.linkedName) } : {}),
+                ...(vd.source ? { source: String(vd.source) } : {}),
+              });
+            });
+            mergeVisitorList(fsVisitors, visitorMap);
+          }
 
           if (logsSnap) {
             const logById = new Map<string, ActivityLog>();
@@ -515,6 +616,11 @@ export const AdminDashboard: React.FC = () => {
             const fsLastLogin = toIsoSafe(d.lastLoginAt);
             const fsLastActive = toIsoSafe(d.lastActiveAt);
             const fsEmail = d.email ? String(d.email) : undefined;
+            const fsPhoto = d.photoURL ? String(d.photoURL) : undefined;
+            const fsGroup =
+              d.preferredGroup === 'science' || d.preferredGroup === 'arts' || d.preferredGroup === 'commerce'
+                ? (d.preferredGroup as SubjectGroup)
+                : undefined;
             const fsProvider = d.authProvider ? (String(d.authProvider) as AuthProviderType) : undefined;
             const fsCompleted = completedCountByUid.get(uid) || 0;
             const fsQuizCount = quizCountByUid.get(uid) || 0;
@@ -532,6 +638,8 @@ export const AdminDashboard: React.FC = () => {
               byUid.set(uid, {
                 ...existing,
                 ...(fsEmail && !existing.email ? { email: fsEmail } : {}),
+                ...(fsPhoto && !existing.photoURL ? { photoURL: fsPhoto } : {}),
+                ...(fsGroup && !existing.preferredGroup ? { preferredGroup: fsGroup } : {}),
                 ...(fsProvider && !existing.authProvider ? { authProvider: fsProvider } : {}),
                 accountStatus: fsStatus,
                 ...(fsStatus === 'banned' && d.bannedAt ? { bannedAt: toIsoSafe(d.bannedAt) } : { bannedAt: undefined }),
@@ -554,6 +662,8 @@ export const AdminDashboard: React.FC = () => {
               accountStatus: fsStatus,
               ...(d.bannedAt ? { bannedAt: toIsoSafe(d.bannedAt) } : {}),
               ...(fsEmail ? { email: fsEmail } : {}),
+              ...(fsPhoto ? { photoURL: fsPhoto } : {}),
+              ...(fsGroup ? { preferredGroup: fsGroup } : {}),
               ...(fsProvider ? { authProvider: fsProvider } : {}),
               dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
               completedLessonsCount: fsCompleted,
@@ -571,6 +681,13 @@ export const AdminDashboard: React.FC = () => {
           // Non-blocking Firestore student read
         }
       }
+      setVisitors(
+        Array.from(visitorMap.values()).sort(
+          (a, b) =>
+            new Date(toIsoSafe(b.lastActiveAt) || 0).getTime() -
+            new Date(toIsoSafe(a.lastActiveAt) || 0).getTime()
+        )
+      );
       setStudents(mergedStudents);
       setSelectedMgmtStudent((prev) =>
         prev ? mergedStudents.find((item) => item.uid === prev.uid) || prev : null
@@ -585,6 +702,7 @@ export const AdminDashboard: React.FC = () => {
       const localStu = localAdminListStudents();
       setStudents(localStu.students);
       setLogs(localStu.logs);
+      setVisitors(localAdminListVisitors());
       setStudentNotifications(localListStudentNotifications());
       setAdminAccounts(localListAdmins());
     }
@@ -610,7 +728,7 @@ export const AdminDashboard: React.FC = () => {
   }, [isAdmin, loadAdminExtras]);
 
   useEffect(() => {
-    if (isAdmin && tab === 'student_management') {
+    if (isAdmin && (tab === 'student_management' || tab === 'visitors' || tab === 'overview')) {
       void loadAdminExtras();
     }
   }, [isAdmin, tab, loadAdminExtras]);
@@ -1763,6 +1881,7 @@ export const AdminDashboard: React.FC = () => {
       }
 
       setStudents((prev) => prev.filter((item) => item.uid !== stu.uid));
+      setSelectedMgmtStudent((prev) => (prev?.uid === stu.uid ? null : prev));
       setConfirmKickUid(null);
       notify(
         language === 'bn'
@@ -1774,6 +1893,94 @@ export const AdminDashboard: React.FC = () => {
       notify(err instanceof Error ? err.message : 'Could not remove student.');
     } finally {
       setRemovingStudentUid(null);
+    }
+  };
+
+  const handleClearVisitors = async (
+    mode: 'single' | 'older_than_7d' | 'guest_only' | 'all',
+    visitorId?: string
+  ) => {
+    setVisitorsActionBusy(true);
+    try {
+      const res = await safeJsonFetch<{ ok?: boolean; visitors?: VisitorRecord[]; error?: string }>(
+        '/api/admin/visitors/clear',
+        {
+          method: 'POST',
+          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+          credentials: 'include',
+          body: JSON.stringify({ mode, visitorId }),
+        }
+      );
+
+      if (!res.ok && !shouldFallbackToLocal(res)) {
+        throw new Error(res.errorMessage || 'Could not clear visitor records.');
+      }
+
+      const nextLocal = localAdminClearVisitors(mode, visitorId);
+
+      if (hasFirestoreAdminAuth) {
+        try {
+          if (mode === 'single' && visitorId) {
+            await deleteDoc(doc(db, 'visitors', visitorId));
+          } else {
+            const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+            const matching = visitors.filter((v) => {
+              if (mode === 'all') return true;
+              if (mode === 'guest_only') return v.viewerStatus !== 'student';
+              const ts = new Date(String(v.lastActiveAt || v.firstSeenAt || 0)).getTime();
+              return Number.isFinite(ts) && ts > 0 && ts < cutoff;
+            });
+            for (let i = 0; i < matching.length; i += 400) {
+              const batch = writeBatch(db);
+              matching.slice(i, i + 400).forEach((v) => {
+                batch.delete(doc(db, 'visitors', v.visitorId));
+              });
+              await batch.commit();
+            }
+          }
+        } catch {
+          // Non-blocking Firestore visitor deletion
+        }
+      }
+
+      if (mode === 'all') {
+        setVisitors([]);
+      } else if (mode === 'single' && visitorId) {
+        setVisitors((prev) => prev.filter((v) => v.visitorId !== visitorId));
+      } else if (mode === 'guest_only') {
+        setVisitors((prev) => prev.filter((v) => v.viewerStatus === 'student'));
+      } else if (mode === 'older_than_7d') {
+        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        setVisitors((prev) =>
+          prev.filter((v) => {
+            const ts = new Date(String(v.lastActiveAt || v.firstSeenAt || 0)).getTime();
+            return !Number.isFinite(ts) || ts >= cutoff;
+          })
+        );
+      } else {
+        setVisitors(nextLocal);
+      }
+
+      setConfirmDeleteVisitorId(null);
+      setConfirmClearVisitorsMode(null);
+      notify(
+        mode === 'single'
+          ? language === 'bn'
+            ? 'ভিজিটর রেকর্ড মুছে ফেলা হয়েছে।'
+            : 'Visitor record removed.'
+          : mode === 'older_than_7d'
+            ? language === 'bn'
+              ? '৭ দিনের পুরোনো ভিজিটর লগ পরিষ্কার করা হয়েছে।'
+              : 'Cleared visitor logs older than 7 days.'
+            : language === 'bn'
+              ? 'সকল ভিজিটর লগ পরিষ্কার করা হয়েছে।'
+              : 'Cleared all visitor logs.'
+      );
+      void loadAdminExtras();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to clear visitor logs.');
+    } finally {
+      setVisitorsActionBusy(false);
     }
   };
 
@@ -2119,11 +2326,18 @@ export const AdminDashboard: React.FC = () => {
   const mgmtFilteredStudents = students.filter((s) => {
     if (mgmtClassFilter !== 'all' && s.classId !== mgmtClassFilter) return false;
     if (mgmtStatusFilter !== 'all' && s.accountStatus !== mgmtStatusFilter) return false;
+    if (mgmtProviderFilter !== 'all') {
+      const prov = (s.authProvider || 'passcode').toLowerCase();
+      if (mgmtProviderFilter === 'google' && prov !== 'google') return false;
+      if (mgmtProviderFilter === 'password' && prov !== 'password') return false;
+      if (mgmtProviderFilter === 'passcode' && prov !== 'passcode') return false;
+    }
     const q = mgmtSearch.trim().toLowerCase();
     if (
       q &&
       !s.fullName.toLowerCase().includes(q) &&
       !s.studentId.toLowerCase().includes(q) &&
+      !s.uid.toLowerCase().includes(q) &&
       !(s.email || '').toLowerCase().includes(q) &&
       !(s.phoneNumber || '').toLowerCase().includes(q)
     ) {
@@ -2132,11 +2346,36 @@ export const AdminDashboard: React.FC = () => {
     return true;
   });
 
+  const visitorSummary = useMemo(() => {
+    let guests = 0;
+    let signedIn = 0;
+    let totalViews = 0;
+    visitors.forEach((v) => {
+      if (v.viewerStatus === 'student') signedIn += 1;
+      else guests += 1;
+      totalViews += Math.max(1, Number(v.pageViews || 1));
+    });
+    return { total: visitors.length, guests, signedIn, totalViews };
+  }, [visitors]);
+
+  const filteredVisitors = useMemo(() => {
+    const q = visitorSearch.trim().toLowerCase();
+    return visitors.filter((v) => {
+      if (visitorStatusFilter !== 'all' && v.viewerStatus !== visitorStatusFilter) return false;
+      if (visitorDeviceFilter !== 'all' && v.deviceType !== visitorDeviceFilter) return false;
+      if (q) {
+        const hay = `${v.visitorId} ${v.lastPath} ${v.browser} ${v.linkedName || ''} ${v.linkedStudentId || ''} ${v.linkedUid || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [visitors, visitorSearch, visitorStatusFilter, visitorDeviceFilter]);
+
   const filteredAdminSubjects = subjects.filter(
     (s) => subjectListClassFilter === 'all' || s.classId === subjectListClassFilter
   );
 
-  // Admin Tabs (preserving all existing 6 tabs + dedicated Student Management section)
+  // Admin Tabs (preserving all existing tabs + Viewers & Visitors + Student Management)
   const adminNav: Array<{ id: AdminTab; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'overview', label: language === 'bn' ? 'ওভারভিউ ও নোটিশ' : 'Overview & Notices', icon: <BarChart3 className="h-4 w-4" /> },
     { id: 'videos', label: language === 'bn' ? 'ক্লাস ও PDF রিসোর্স' : 'Lessons & PDFs', icon: <Video className="h-4 w-4" /> },
@@ -2148,6 +2387,12 @@ export const AdminDashboard: React.FC = () => {
       label: language === 'bn' ? 'স্টুডেন্ট ম্যানেজমেন্ট' : 'Student Management',
       icon: <Bell className="h-4 w-4" />,
       badge: unreadNotifCount,
+    },
+    {
+      id: 'visitors',
+      label: language === 'bn' ? 'ভিজিটর ও দর্শক' : 'Viewers & Visitors',
+      icon: <Eye className="h-4 w-4" />,
+      badge: visitors.length > 0 ? visitors.length : undefined,
     },
     { id: 'customize', label: language === 'bn' ? 'যোগাযোগ ও ওয়েবসাইট' : 'Contacts & Website', icon: <Palette className="h-4 w-4" /> },
   ];
@@ -2458,13 +2703,61 @@ export const AdminDashboard: React.FC = () => {
                     <ShieldCheck className="h-5 w-5 text-emerald-100" />
                   </div>
                   <p className="font-mono-nums mt-3 text-3xl font-bold">{adminAccounts.length || 1}</p>
-                  <p className="mt-1 text-[11px] text-emerald-50/90">
-                    {firebaseConnected || hasFirestoreAdminAuth
-                      ? `Firestore Live (${firestoreStats.lessons} lessons)`
-                      : 'Syncing with Firestore'}
-                  </p>
+                    <p className="mt-1 text-[11px] text-emerald-50/90">
+                      {firebaseConnected || hasFirestoreAdminAuth
+                        ? `Firestore Live (${firestoreStats.lessons} lessons)`
+                        : 'Syncing with Firestore'}
+                    </p>
+                  </div>
                 </div>
-              </div>
+
+                {/* Viewers & Students Summary Strip */}
+                <div className="glass-surface flex flex-wrap items-center justify-between gap-4 rounded-3xl px-5 py-4">
+                  <div className="flex flex-wrap items-center gap-5">
+                    <div className="flex items-center gap-3">
+                      <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-[#172554]/10 text-[#172554] dark:bg-[#BFE8FF]/15 dark:text-[#BFE8FF]">
+                        <Eye className="h-5 w-5" />
+                      </span>
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                          {language === 'bn' ? 'সাইট ভিজিটর / দর্শক' : 'Site Viewers & Visitors'}
+                        </p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono-nums text-base font-extrabold text-[#172033] dark:text-white">
+                            {visitorSummary.total}
+                          </span>
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-[#172033] dark:bg-slate-800 dark:text-slate-200">
+                            {language === 'bn' ? 'অতিথি:' : 'Guests:'} {visitorSummary.guests}
+                          </span>
+                          <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                            {language === 'bn' ? 'শিক্ষার্থী:' : 'Students:'} {visitorSummary.signedIn}
+                          </span>
+                          <span className="rounded-md bg-[#E7F5FF] px-2 py-0.5 text-[11px] font-semibold text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
+                            {language === 'bn' ? 'মোট পেজ ভিউ:' : 'Page Views:'} {visitorSummary.totalViews}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTab('visitors')}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#172554] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#263B91] dark:bg-[#BFE8FF] dark:text-[#172554]"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>{language === 'bn' ? 'ভিজিটর তালিকা দেখুন' : 'View Viewers'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab('student_management')}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2 text-xs font-semibold text-[#172554] hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      <span>{language === 'bn' ? 'শিক্ষার্থী ব্যবস্থাপনা' : 'Manage Students'}</span>
+                    </button>
+                  </div>
+                </div>
 
               {/* Charts Row */}
               <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
@@ -4802,7 +5095,7 @@ export const AdminDashboard: React.FC = () => {
                       type="text"
                       value={mgmtSearch}
                       onChange={(e) => setMgmtSearch(e.target.value)}
-                      placeholder={language === 'bn' ? 'নাম বা আইডি খুঁজুন...' : 'Search name or ID...'}
+                      placeholder={language === 'bn' ? 'নাম, ইমেইল, ID বা UID...' : 'Search name, email, ID or UID...'}
                       className="rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
                     />
                     <select
@@ -4816,6 +5109,16 @@ export const AdminDashboard: React.FC = () => {
                           {c.title}
                         </option>
                       ))}
+                    </select>
+                    <select
+                      value={mgmtProviderFilter}
+                      onChange={(e) => setMgmtProviderFilter(e.target.value as typeof mgmtProviderFilter)}
+                      className="rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                    >
+                      <option value="all">{language === 'bn' ? 'সব সাইন-ইন মাধ্যম' : 'All Sign-in Methods'}</option>
+                      <option value="google">Google</option>
+                      <option value="password">Email / Password</option>
+                      <option value="passcode">Passcode</option>
                     </select>
                     <select
                       value={mgmtStatusFilter}
@@ -4834,45 +5137,80 @@ export const AdminDashboard: React.FC = () => {
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-[#172554]/10 text-[#64748B] dark:border-white/10">
-                        <th className="py-2 pr-3">Student ID</th>
-                        <th className="py-2 pr-3">Name</th>
-                        <th className="py-2 pr-3">Class</th>
-                        <th className="py-2 pr-3">Registered</th>
+                        <th className="py-2 pr-3">Student ID / UID</th>
+                        <th className="py-2 pr-3">Name & Email</th>
+                        <th className="py-2 pr-3">Class & Stream</th>
+                        <th className="py-2 pr-3">Progress</th>
+                        <th className="py-2 pr-3">Joined</th>
                         <th className="py-2 pr-3">Last Active</th>
                         <th className="py-2 pr-3">Status</th>
-                        <th className="py-2">Access Control</th>
+                        <th className="py-2">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {mgmtFilteredStudents.map((s) => {
                         const isBanned = s.accountStatus === 'banned';
                         const clsObj = classes.find((c) => c.classId === s.classId);
+                        const groupLabel = s.preferredGroup
+                          ? s.preferredGroup.charAt(0).toUpperCase() + s.preferredGroup.slice(1)
+                          : null;
                         return (
                           <tr
                             key={s.uid}
                             onClick={() => void handleOpenMgmtStudentDetails(s)}
                             className="cursor-pointer border-b border-[#172554]/5 transition hover:bg-[#E7F5FF]/60 dark:border-white/5 dark:hover:bg-slate-800/55"
                           >
-                            <td className="py-2.5 pr-3 font-mono-nums font-semibold text-[#172554] dark:text-[#BFE8FF]">
-                              {s.studentId}
+                            <td className="py-2.5 pr-3">
+                              <div className="font-mono-nums font-semibold text-[#172554] dark:text-[#BFE8FF]">
+                                {s.studentId}
+                              </div>
+                              <div
+                                title={s.uid}
+                                className="font-mono-nums max-w-[116px] truncate text-[10px] text-[#64748B] dark:text-slate-400"
+                              >
+                                {s.uid}
+                              </div>
                             </td>
                             <td className="py-2.5 pr-3 font-medium text-[#172033] dark:text-white">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span>{s.fullName}</span>
-                                {getAuthProviderBadgeLabel(s.authProvider) && (
-                                  <span className="rounded-md bg-[#E7F5FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
-                                    {getAuthProviderBadgeLabel(s.authProvider)}
-                                  </span>
+                              <div className="flex items-center gap-2">
+                                {s.photoURL && (
+                                  <img
+                                    src={s.photoURL}
+                                    alt={s.fullName}
+                                    referrerPolicy="no-referrer"
+                                    className="h-6 w-6 shrink-0 rounded-full object-cover ring-1 ring-[#172554]/15 dark:ring-white/15"
+                                  />
                                 )}
-                              </div>
-                              {(s.email || s.phoneNumber) && (
-                                <div className="text-[10px] text-[#64748B] dark:text-slate-400">
-                                  {s.email || s.phoneNumber}
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate">{s.fullName}</span>
+                                    {getAuthProviderBadgeLabel(s.authProvider) && (
+                                      <span className="rounded-md bg-[#E7F5FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
+                                        {getAuthProviderBadgeLabel(s.authProvider)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {(s.email || s.phoneNumber) && (
+                                    <div className="truncate text-[10px] text-[#64748B] dark:text-slate-400">
+                                      {s.email || s.phoneNumber}
+                                    </div>
+                                  )}
                                 </div>
-                              )}
+                              </div>
                             </td>
                             <td className="py-2.5 pr-3">
-                              {clsObj ? (language === 'bn' ? clsObj.titleBn : clsObj.title) : s.classId}
+                              <div>{clsObj ? (language === 'bn' ? clsObj.titleBn : clsObj.title) : s.classId}</div>
+                              {groupLabel && (
+                                <span className="mt-0.5 inline-flex rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+                                  {groupLabel}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono-nums text-[11px] text-[#172033] dark:text-slate-200">
+                              <div>{s.completedLessonsCount ?? 0} {language === 'bn' ? 'পাঠ' : 'lessons'}</div>
+                              <div className="text-[10px] text-[#64748B] dark:text-slate-400">
+                                {s.quizAttemptsCount ?? 0} {language === 'bn' ? 'কুইজ' : 'quizzes'}
+                              </div>
                             </td>
                             <td className="py-2.5 pr-3 text-[#64748B] dark:text-slate-400">
                               {s.createdAt ? formatDateTime(s.createdAt, language) : '—'}
@@ -4896,7 +5234,7 @@ export const AdminDashboard: React.FC = () => {
                               </span>
                             </td>
                             <td className="py-2.5" onClick={(e) => e.stopPropagation()}>
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => void handleOpenMgmtStudentDetails(s)}
@@ -4910,7 +5248,7 @@ export const AdminDashboard: React.FC = () => {
                                     type="button"
                                     disabled={banBusyUid === s.uid}
                                     onClick={() => void handleSetStudentBan(s, false)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
                                   >
                                     <UserCheck className="h-3.5 w-3.5" />
                                     <span>
@@ -4928,7 +5266,7 @@ export const AdminDashboard: React.FC = () => {
                                     type="button"
                                     disabled={banBusyUid === s.uid}
                                     onClick={() => void handleSetStudentBan(s, true)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-50 px-3 py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-400/30 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-50 px-2.5 py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-400/30 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
                                   >
                                     <Ban className="h-3.5 w-3.5" />
                                     <span>
@@ -4942,6 +5280,36 @@ export const AdminDashboard: React.FC = () => {
                                     </span>
                                   </button>
                                 )}
+                                {confirmKickUid === s.uid ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={removingStudentUid === s.uid}
+                                      onClick={() => void handleRemoveStudent(s)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      <span>{removingStudentUid === s.uid ? '...' : language === 'bn' ? 'নিশ্চিত' : 'Confirm'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmKickUid(null)}
+                                      className="rounded-lg border border-[#172554]/15 px-2 py-1.5 text-[11px] font-semibold text-[#64748B] hover:bg-slate-100 dark:border-white/15 dark:text-slate-300 dark:hover:bg-slate-800"
+                                    >
+                                      {language === 'bn' ? 'বাতিল' : 'Cancel'}
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmKickUid(s.uid)}
+                                    title={language === 'bn' ? 'অ্যাকাউন্ট সরান' : 'Remove student'}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[#172554]/15 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 dark:border-white/15 dark:bg-slate-800 dark:text-red-300 dark:hover:bg-red-950/40"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <span>{language === 'bn' ? 'সরান' : 'Remove'}</span>
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -4949,7 +5317,7 @@ export const AdminDashboard: React.FC = () => {
                       })}
                       {mgmtFilteredStudents.length === 0 && (
                         <tr>
-                          <td colSpan={7} className="py-6 text-center text-[#64748B]">
+                          <td colSpan={8} className="py-6 text-center text-[#64748B]">
                             {language === 'bn' ? 'কোনো শিক্ষার্থী অ্যাকাউন্ট পাওয়া যায়নি।' : 'No student accounts found.'}
                           </td>
                         </tr>
@@ -4999,6 +5367,14 @@ export const AdminDashboard: React.FC = () => {
                       <div className="flex flex-wrap items-start justify-between gap-4 pr-8">
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
+                            {selectedMgmtStudent.photoURL && (
+                              <img
+                                src={selectedMgmtStudent.photoURL}
+                                alt={selectedMgmtStudent.fullName}
+                                referrerPolicy="no-referrer"
+                                className="h-9 w-9 rounded-full object-cover ring-1 ring-[#172554]/20 dark:ring-white/20"
+                              />
+                            )}
                             <h3 className="font-display text-lg font-extrabold text-[#172033] dark:text-white">
                               {selectedMgmtStudent.fullName}
                             </h3>
@@ -5027,6 +5403,17 @@ export const AdminDashboard: React.FC = () => {
                                     : `${detailClass.title} (${detailClass.classId})`
                                   : selectedMgmtStudent.classId}
                               </span>
+                              {selectedMgmtStudent.preferredGroup && (
+                                <span className="ml-2 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+                                  {selectedMgmtStudent.preferredGroup}
+                                </span>
+                              )}
+                            </p>
+                            <p className="font-mono-nums text-[11px]">
+                              UID:{' '}
+                              <span className="font-semibold text-[#172033] dark:text-slate-200">
+                                {selectedMgmtStudent.uid}
+                              </span>
                             </p>
                             {(selectedMgmtStudent.email || getAuthProviderBadgeLabel(selectedMgmtStudent.authProvider)) && (
                               <p>
@@ -5052,43 +5439,83 @@ export const AdminDashboard: React.FC = () => {
                           </div>
                         </div>
 
-                        {isDetailBanned ? (
-                          <button
-                            type="button"
-                            disabled={banBusyUid === selectedMgmtStudent.uid}
-                            onClick={() => void handleSetStudentBan(selectedMgmtStudent, false)}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-950/40 dark:text-emerald-300"
-                          >
-                            <UserCheck className="h-4 w-4" />
-                            <span>
-                              {banBusyUid === selectedMgmtStudent.uid
-                                ? language === 'bn'
-                                  ? 'আপডেট হচ্ছে...'
-                                  : 'Updating...'
-                                : language === 'bn'
-                                  ? 'আনব্যান করুন'
-                                  : 'Unban Account'}
-                            </span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={banBusyUid === selectedMgmtStudent.uid}
-                            onClick={() => void handleSetStudentBan(selectedMgmtStudent, true)}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-400/30 dark:bg-red-950/40 dark:text-red-300"
-                          >
-                            <Ban className="h-4 w-4" />
-                            <span>
-                              {banBusyUid === selectedMgmtStudent.uid
-                                ? language === 'bn'
-                                  ? 'ব্যান হচ্ছে...'
-                                  : 'Banning...'
-                                : language === 'bn'
-                                  ? 'অ্যাকাউন্ট ব্যান করুন'
-                                  : 'Ban Account'}
-                            </span>
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isDetailBanned ? (
+                            <button
+                              type="button"
+                              disabled={banBusyUid === selectedMgmtStudent.uid}
+                              onClick={() => void handleSetStudentBan(selectedMgmtStudent, false)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-950/40 dark:text-emerald-300"
+                            >
+                              <UserCheck className="h-4 w-4" />
+                              <span>
+                                {banBusyUid === selectedMgmtStudent.uid
+                                  ? language === 'bn'
+                                    ? 'আপডেট হচ্ছে...'
+                                    : 'Updating...'
+                                  : language === 'bn'
+                                    ? 'আনব্যান করুন'
+                                    : 'Unban Account'}
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={banBusyUid === selectedMgmtStudent.uid}
+                              onClick={() => void handleSetStudentBan(selectedMgmtStudent, true)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-50 px-3.5 py-2 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-400/30 dark:bg-red-950/40 dark:text-red-300"
+                            >
+                              <Ban className="h-4 w-4" />
+                              <span>
+                                {banBusyUid === selectedMgmtStudent.uid
+                                  ? language === 'bn'
+                                    ? 'ব্যান হচ্ছে...'
+                                    : 'Banning...'
+                                  : language === 'bn'
+                                    ? 'অ্যাকাউন্ট ব্যান করুন'
+                                    : 'Ban Account'}
+                              </span>
+                            </button>
+                          )}
+
+                          {confirmKickUid === selectedMgmtStudent.uid ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={removingStudentUid === selectedMgmtStudent.uid}
+                                onClick={() => void handleRemoveStudent(selectedMgmtStudent)}
+                                className="inline-flex items-center gap-1 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>
+                                  {removingStudentUid === selectedMgmtStudent.uid
+                                    ? language === 'bn'
+                                      ? 'সরানো হচ্ছে...'
+                                      : 'Removing...'
+                                    : language === 'bn'
+                                      ? 'স্থায়ীভাবে মুছুন'
+                                      : 'Confirm Remove'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmKickUid(null)}
+                                className="rounded-xl border border-[#172554]/15 px-3 py-2 text-xs font-semibold text-[#64748B] hover:bg-slate-100 dark:border-white/15 dark:text-slate-300"
+                              >
+                                {language === 'bn' ? 'বাতিল' : 'Cancel'}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmKickUid(selectedMgmtStudent.uid)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#172554]/15 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 dark:border-white/15 dark:bg-slate-800 dark:text-red-300"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                              <span>{language === 'bn' ? 'রেকর্ড মুছুন' : 'Remove Record'}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {/* Account Timestamps Grid */}
@@ -5273,6 +5700,346 @@ export const AdminDashboard: React.FC = () => {
                   </div>
                 );
               })()}
+            </div>
+          )}
+
+          {/* VIEWERS & VISITORS MANAGEMENT TAB */}
+          {tab === 'visitors' && (
+            <div key="tab-visitors" className="tab-panel-enter space-y-6">
+              {!hasFirestoreAdminAuth && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-50/90 px-4 py-3 text-xs text-amber-900 dark:border-amber-400/30 dark:bg-amber-950/40 dark:text-amber-200">
+                  <div className="flex items-center gap-2">
+                    <Cloud className="h-4 w-4 shrink-0" />
+                    <span>
+                      {language === 'bn'
+                        ? 'সকল ডিভাইসের লাইভ Firebase ভিজিটর ও দর্শক রেকর্ড দেখতে অনুমোদিত Google অ্যাডমিন সংযুক্ত করুন।'
+                        : 'Link your authorized Google Admin account to inspect and manage all Firestore visitor & viewer records across devices.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={firebaseConnecting}
+                    onClick={() => void handleConnectFirebase(false)}
+                    className="rounded-xl bg-[#172554] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#263B91] disabled:opacity-50 dark:bg-[#BFE8FF] dark:text-[#172554]"
+                  >
+                    {firebaseConnecting
+                      ? language === 'bn'
+                        ? 'যুক্ত হচ্ছে...'
+                        : 'Connecting...'
+                      : language === 'bn'
+                        ? 'Google Admin যুক্ত করুন'
+                        : 'Link Google Admin'}
+                  </button>
+                </div>
+              )}
+
+              {/* Summary KPI Cards */}
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                <div className="glass-surface rounded-2xl p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                    {language === 'bn' ? 'মোট ভিজিটর / দর্শক' : 'Total Viewers'}
+                  </p>
+                  <p className="font-mono-nums mt-2 text-2xl font-extrabold text-[#172554] dark:text-[#BFE8FF]">
+                    {visitorSummary.total}
+                  </p>
+                </div>
+                <div className="glass-surface rounded-2xl p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                    {language === 'bn' ? 'অতিথি দর্শক (Guest)' : 'Guest Viewers'}
+                  </p>
+                  <p className="font-mono-nums mt-2 text-2xl font-extrabold text-[#172033] dark:text-white">
+                    {visitorSummary.guests}
+                  </p>
+                </div>
+                <div className="glass-surface rounded-2xl p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                    {language === 'bn' ? 'লগইনকৃত শিক্ষার্থী' : 'Signed-In Students'}
+                  </p>
+                  <p className="font-mono-nums mt-2 text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
+                    {visitorSummary.signedIn}
+                  </p>
+                </div>
+                <div className="glass-surface rounded-2xl p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                    {language === 'bn' ? 'মোট পেজ ভিউ' : 'Total Page Views'}
+                  </p>
+                  <p className="font-mono-nums mt-2 text-2xl font-extrabold text-sky-600 dark:text-sky-400">
+                    {visitorSummary.totalViews}
+                  </p>
+                </div>
+              </div>
+
+              {/* Filter & Log Management Table */}
+              <div className="glass-surface rounded-3xl p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base font-bold text-[#172033] dark:text-white">
+                      {language === 'bn'
+                        ? `সাইট ভিজিটর ও দর্শক তালিকা (${filteredVisitors.length})`
+                        : `Site Viewers & Visitors (${filteredVisitors.length})`}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-400">
+                      {language === 'bn'
+                        ? 'নন-লগইন অতিথি এবং সাইন-ইন করা শিক্ষার্থীদের ভিজিট, ডিভাইস, শেষ দেখা পেজ ও সময় এখানে সংরক্ষিত থাকে।'
+                        : 'Deduplicated visitor tracking across site visits, devices, last visited page, and linked student profiles.'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void loadAdminExtras()}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs font-semibold text-[#172554] hover:bg-[#E7F5FF] dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>{language === 'bn' ? 'রিফ্রেশ' : 'Refresh'}</span>
+                    </button>
+
+                    {confirmClearVisitorsMode === 'older_than_7d' ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={visitorsActionBusy}
+                          onClick={() => void handleClearVisitors('older_than_7d')}
+                          className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                        >
+                          {visitorsActionBusy ? '...' : language === 'bn' ? '৭+ দিন পুরোনো মুছুন' : 'Confirm 7d+ Clear'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearVisitorsMode(null)}
+                          className="rounded-xl border border-[#172554]/15 px-2.5 py-1.5 text-xs font-semibold text-[#64748B] dark:border-white/15 dark:text-slate-300"
+                        >
+                          {language === 'bn' ? 'বাতিল' : 'Cancel'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={visitors.length === 0 || visitorsActionBusy}
+                        onClick={() => setConfirmClearVisitorsMode('older_than_7d')}
+                        className="rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs font-semibold text-[#172554] hover:bg-[#E7F5FF] disabled:opacity-40 dark:border-white/15 dark:bg-slate-800 dark:text-[#BFE8FF]"
+                      >
+                        {language === 'bn' ? 'পুরোনো লগ (৭+ দিন) সরান' : 'Clear 7d+ Old'}
+                      </button>
+                    )}
+
+                    {confirmClearVisitorsMode === 'all' ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={visitorsActionBusy}
+                          onClick={() => void handleClearVisitors('all')}
+                          className="rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                        >
+                          {visitorsActionBusy ? '...' : language === 'bn' ? 'সব মুছুন নিশ্চিত' : 'Confirm Clear All'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearVisitorsMode(null)}
+                          className="rounded-xl border border-[#172554]/15 px-2.5 py-1.5 text-xs font-semibold text-[#64748B] dark:border-white/15 dark:text-slate-300"
+                        >
+                          {language === 'bn' ? 'বাতিল' : 'Cancel'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={visitors.length === 0 || visitorsActionBusy}
+                        onClick={() => setConfirmClearVisitorsMode('all')}
+                        className="inline-flex items-center gap-1 rounded-xl border border-red-500/25 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-40 dark:border-red-400/25 dark:bg-red-950/40 dark:text-red-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>{language === 'bn' ? 'সব লগ মুছুন' : 'Clear All'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Search & Filters Row */}
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={visitorSearch}
+                    onChange={(e) => setVisitorSearch(e.target.value)}
+                    placeholder={
+                      language === 'bn'
+                        ? 'ভিজিটর ID, পেজ, ব্রাউজার বা শিক্ষার্থী খুঁজুন...'
+                        : 'Search visitor ID, page, browser, or student...'
+                    }
+                    className="min-w-[220px] flex-1 rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                  />
+                  <select
+                    value={visitorStatusFilter}
+                    onChange={(e) => setVisitorStatusFilter(e.target.value as typeof visitorStatusFilter)}
+                    className="rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                  >
+                    <option value="all">{language === 'bn' ? 'সব দর্শক' : 'All Viewers'}</option>
+                    <option value="guest">{language === 'bn' ? 'অতিথি দর্শক' : 'Guest Viewer'}</option>
+                    <option value="student">{language === 'bn' ? 'লগইনকৃত শিক্ষার্থী' : 'Signed-In Student'}</option>
+                  </select>
+                  <select
+                    value={visitorDeviceFilter}
+                    onChange={(e) => setVisitorDeviceFilter(e.target.value as typeof visitorDeviceFilter)}
+                    className="rounded-xl border border-[#172554]/15 bg-white px-3 py-1.5 text-xs dark:border-white/15 dark:bg-slate-800 dark:text-white"
+                  >
+                    <option value="all">{language === 'bn' ? 'সব ডিভাইস' : 'All Devices'}</option>
+                    <option value="mobile">Mobile</option>
+                    <option value="tablet">Tablet</option>
+                    <option value="desktop">Desktop</option>
+                  </select>
+                </div>
+
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#172554]/10 text-[#64748B] dark:border-white/10">
+                        <th className="py-2 pr-3">Visitor / Session ID</th>
+                        <th className="py-2 pr-3">Status / Linked Student</th>
+                        <th className="py-2 pr-3">Device & Browser</th>
+                        <th className="py-2 pr-3">Visits / Views</th>
+                        <th className="py-2 pr-3">Last Page</th>
+                        <th className="py-2 pr-3">First Visit</th>
+                        <th className="py-2 pr-3">Last Seen</th>
+                        <th className="py-2">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredVisitors.map((v) => {
+                        const isStudentViewer = v.viewerStatus === 'student';
+                        const DeviceIcon =
+                          v.deviceType === 'mobile'
+                            ? Smartphone
+                            : v.deviceType === 'tablet'
+                              ? Tablet
+                              : Monitor;
+                        return (
+                          <tr
+                            key={v.visitorId}
+                            className="border-b border-[#172554]/5 transition hover:bg-[#E7F5FF]/40 dark:border-white/5 dark:hover:bg-slate-800/40"
+                          >
+                            <td className="py-2.5 pr-3">
+                              <div
+                                title={v.visitorId}
+                                className="font-mono-nums max-w-[140px] truncate font-semibold text-[#172554] dark:text-[#BFE8FF]"
+                              >
+                                {v.visitorId}
+                              </div>
+                              <div className="mt-0.5 flex items-center gap-1 text-[10px] text-[#64748B] dark:text-slate-400">
+                                <Globe className="h-3 w-3" />
+                                <span>{v.language === 'bn' ? 'বাংলা (BN)' : 'English (EN)'}</span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <span
+                                className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                  isStudentViewer
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                }`}
+                              >
+                                {isStudentViewer
+                                  ? language === 'bn'
+                                    ? 'সাইন-ইন শিক্ষার্থী'
+                                    : 'Signed-In Student'
+                                  : language === 'bn'
+                                    ? 'অতিথি দর্শক'
+                                    : 'Guest Viewer'}
+                              </span>
+                              {(v.linkedName || v.linkedStudentId || v.linkedUid) && (
+                                <div className="mt-1 text-[11px] text-[#172033] dark:text-slate-200">
+                                  <span className="font-semibold">{v.linkedName || 'Student'}</span>
+                                  {v.linkedStudentId && (
+                                    <span className="font-mono-nums ml-1 text-[10px] text-[#263B91] dark:text-[#BFE8FF]">
+                                      ({v.linkedStudentId})
+                                    </span>
+                                  )}
+                                  {v.linkedUid && (
+                                    <div
+                                      title={v.linkedUid}
+                                      className="font-mono-nums max-w-[150px] truncate text-[10px] text-[#64748B] dark:text-slate-400"
+                                    >
+                                      UID: {v.linkedUid}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <div className="flex items-center gap-1.5 font-medium text-[#172033] dark:text-slate-200">
+                                <DeviceIcon className="h-3.5 w-3.5 shrink-0 text-[#263B91] dark:text-[#BFE8FF]" />
+                                <span className="capitalize">{v.deviceType}</span>
+                              </div>
+                              <div className="text-[10px] text-[#64748B] dark:text-slate-400">
+                                {v.browser}
+                              </div>
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono-nums">
+                              <div className="font-bold text-[#172033] dark:text-white">
+                                {v.visitCount} {language === 'bn' ? 'ভিজিট' : 'visits'}
+                              </div>
+                              <div className="text-[10px] text-[#64748B] dark:text-slate-400">
+                                {v.pageViews} {language === 'bn' ? 'পেজ ভিউ' : 'views'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <span className="font-mono-nums inline-block max-w-[160px] truncate rounded-md bg-[#E7F5FF]/80 px-2 py-0.5 text-[11px] font-medium text-[#172554] dark:bg-slate-800 dark:text-[#BFE8FF]">
+                                {v.lastPath || '/'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pr-3 text-[#64748B] dark:text-slate-400">
+                              {v.firstSeenAt ? formatDateTime(v.firstSeenAt, language) : '—'}
+                            </td>
+                            <td className="py-2.5 pr-3 text-[#64748B] dark:text-slate-400">
+                              {v.lastActiveAt ? formatDateTime(v.lastActiveAt, language) : '—'}
+                            </td>
+                            <td className="py-2.5">
+                              {confirmDeleteVisitorId === v.visitorId ? (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={visitorsActionBusy}
+                                    onClick={() => void handleClearVisitors('single', v.visitorId)}
+                                    className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                                  >
+                                    {visitorsActionBusy ? '...' : language === 'bn' ? 'মুছুন' : 'Delete'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteVisitorId(null)}
+                                    className="rounded-lg border border-[#172554]/15 px-2 py-1 text-[11px] font-semibold text-[#64748B] dark:border-white/15 dark:text-slate-300"
+                                  >
+                                    {language === 'bn' ? 'না' : 'Cancel'}
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteVisitorId(v.visitorId)}
+                                  title={language === 'bn' ? 'ভিজিটর রেকর্ড মুছুন' : 'Delete visitor record'}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-red-500/25 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 dark:border-red-400/25 dark:bg-red-950/40 dark:text-red-300"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  <span>{language === 'bn' ? 'মুছুন' : 'Delete'}</span>
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {filteredVisitors.length === 0 && (
+                        <tr>
+                          <td colSpan={8} className="py-8 text-center text-[#64748B] dark:text-slate-400">
+                            {language === 'bn'
+                              ? 'এখনো কোনো ভিজিটর বা দর্শকের রেকর্ড পাওয়া যায়নি।'
+                              : 'No site visitor or viewer records found yet.'}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           )}
 

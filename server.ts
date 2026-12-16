@@ -26,6 +26,7 @@ const STUDENT_COOKIE_NAME = 'asa_student_session';
 const ADMIN_SECRET_FILE = path.resolve(process.cwd(), '.asa-admin-secret.json');
 const STUDENT_PROFILES_FILE = path.resolve(process.cwd(), '.asa-student-profiles.json');
 const CONTENT_OVERRIDE_FILE = path.resolve(process.cwd(), '.asa-content-override.json');
+const VISITORS_FILE = path.resolve(process.cwd(), '.asa-visitors.json');
 const DEFAULT_ADMIN_PASSWORD = process.env.ADMIN_PORTAL_PASSWORD || 'ASA@Admin2026!';
 const SESSION_SECRET =
   process.env.AUTH_SESSION_SECRET ||
@@ -417,6 +418,46 @@ function sanitizeStudentProfile(rec: StoredStudentRecord) {
     lastLoginAt: rec.lastLoginAt || rec.createdAt,
     lastActiveAt: rec.lastActiveAt || rec.updatedAt || rec.createdAt,
   };
+}
+
+interface StoredVisitorRecord {
+  visitorId: string;
+  firstSeenAt: string;
+  lastActiveAt: string;
+  visitCount: number;
+  pageViews: number;
+  lastPath: string;
+  deviceType: 'mobile' | 'tablet' | 'desktop';
+  browser: string;
+  language: 'bn' | 'en';
+  viewerStatus: 'guest' | 'student';
+  linkedUid?: string;
+  linkedStudentId?: string;
+  linkedName?: string;
+  source?: string;
+}
+
+function loadVisitorStore(): Record<string, StoredVisitorRecord> {
+  try {
+    if (fs.existsSync(VISITORS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(VISITORS_FILE, 'utf-8'));
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, StoredVisitorRecord>;
+    }
+  } catch {
+    // Ignore parse error and start empty
+  }
+  return {};
+}
+
+function saveVisitorStore(store: Record<string, StoredVisitorRecord>): void {
+  const entries = Object.values(store)
+    .sort((a, b) => new Date(b.lastActiveAt || 0).getTime() - new Date(a.lastActiveAt || 0).getTime())
+    .slice(0, 1000);
+  const pruned: Record<string, StoredVisitorRecord> = {};
+  for (const item of entries) {
+    pruned[item.visitorId] = item;
+  }
+  fs.writeFileSync(VISITORS_FILE, JSON.stringify(pruned, null, 2), { mode: 0o600 });
 }
 
 interface StudentSignupNotificationRecord {
@@ -3494,6 +3535,8 @@ async function startServer() {
             existing.accountStatus = d.accountStatus;
           }
           if (d.email && !existing.email) existing.email = String(d.email);
+          if (d.photoURL && !existing.photoURL) existing.photoURL = String(d.photoURL);
+          if (d.preferredGroup && !existing.preferredGroup) existing.preferredGroup = String(d.preferredGroup);
           if (d.authProvider && !existing.authProvider) existing.authProvider = String(d.authProvider);
           if (fsLastLoginAt && (!existing.lastLoginAt || fsLastLoginAt > String(existing.lastLoginAt))) {
             existing.lastLoginAt = fsLastLoginAt;
@@ -3527,6 +3570,8 @@ async function startServer() {
                 : 'active',
           ...(d.bannedAt ? { bannedAt: String(d.bannedAt) } : {}),
           ...(d.email ? { email: String(d.email) } : {}),
+          ...(d.photoURL ? { photoURL: String(d.photoURL) } : {}),
+          ...(d.preferredGroup ? { preferredGroup: String(d.preferredGroup) } : {}),
           ...(d.authProvider ? { authProvider: String(d.authProvider) } : {}),
           dailyGoalMinutes: Number(d.dailyGoalMinutes ?? 45),
           completedLessonsCount: fsProgress.filter((p) => p.completed).length,
@@ -3943,6 +3988,229 @@ async function startServer() {
 
   app.post('/api/admin/students/:uid/remove', requireAdmin, handleAdminRemoveStudent);
   app.delete('/api/admin/students/:uid', requireAdmin, handleAdminRemoveStudent);
+
+  // Site Visitor / Viewer Tracking & Admin Management
+  app.post('/api/visitors/track', async (req: Request, res: Response) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`visitor:${ip}`, 90, 60_000)) {
+      res.status(429).json({ ok: false, error: 'Rate limit reached.' });
+      return;
+    }
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const visitorId = String(body.visitorId || '').trim();
+      if (!/^[a-zA-Z0-9_\-]{4,128}$/.test(visitorId)) {
+        res.status(400).json({ ok: false, error: 'Valid visitorId is required.' });
+        return;
+      }
+
+      const cleanPath = String(body.lastPath || '/').split('?')[0].slice(0, 240) || '/';
+      if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) {
+        res.json({ ok: true, skipped: true });
+        return;
+      }
+
+      const deviceRaw = String(body.deviceType || 'desktop');
+      const deviceType: 'mobile' | 'tablet' | 'desktop' =
+        deviceRaw === 'mobile' || deviceRaw === 'tablet' ? deviceRaw : 'desktop';
+      const browser = String(body.browser || 'Browser').slice(0, 80) || 'Browser';
+      const language: 'bn' | 'en' = body.language === 'en' ? 'en' : 'bn';
+      const viewerStatus: 'guest' | 'student' = body.viewerStatus === 'student' ? 'student' : 'guest';
+      const linkedUid = typeof body.linkedUid === 'string' && /^[a-zA-Z0-9_\-]{1,128}$/.test(body.linkedUid)
+        ? body.linkedUid
+        : undefined;
+      const linkedStudentId = typeof body.linkedStudentId === 'string'
+        ? body.linkedStudentId.trim().slice(0, 40)
+        : undefined;
+      const linkedName = typeof body.linkedName === 'string'
+        ? body.linkedName.trim().slice(0, 120)
+        : undefined;
+      const isNewSession = Boolean(body.isNewSession);
+      const isNewPage = body.isNewPage !== false;
+      const source = typeof body.source === 'string' ? body.source.trim().slice(0, 64) : 'web';
+
+      const store = loadVisitorStore();
+      const existing = store[visitorId];
+      const now = new Date().toISOString();
+
+      const nextRecord: StoredVisitorRecord = existing
+        ? {
+            ...existing,
+            lastActiveAt: now,
+            visitCount: Math.max(1, Number(existing.visitCount || 1)) + (isNewSession ? 1 : 0),
+            pageViews: Math.max(1, Number(existing.pageViews || 1)) + (isNewPage ? 1 : 0),
+            lastPath: cleanPath,
+            deviceType,
+            browser,
+            language,
+            viewerStatus,
+            ...(linkedUid ? { linkedUid } : existing.linkedUid ? { linkedUid: existing.linkedUid } : {}),
+            ...(linkedStudentId
+              ? { linkedStudentId }
+              : existing.linkedStudentId
+                ? { linkedStudentId: existing.linkedStudentId }
+                : {}),
+            ...(linkedName ? { linkedName } : existing.linkedName ? { linkedName: existing.linkedName } : {}),
+          }
+        : {
+            visitorId,
+            firstSeenAt: now,
+            lastActiveAt: now,
+            visitCount: 1,
+            pageViews: 1,
+            lastPath: cleanPath,
+            deviceType,
+            browser,
+            language,
+            viewerStatus,
+            ...(linkedUid ? { linkedUid } : {}),
+            ...(linkedStudentId ? { linkedStudentId } : {}),
+            ...(linkedName ? { linkedName } : {}),
+            source,
+          };
+
+      store[visitorId] = nextRecord;
+      saveVisitorStore(store);
+
+      res.json({ ok: true, visitor: nextRecord });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Tracking failed' });
+    }
+  });
+
+  app.get('/api/admin/visitors', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    const store = loadVisitorStore();
+    const merged = new Map<string, StoredVisitorRecord>(Object.entries(store));
+
+    try {
+      const snap = await adminDb.collection('visitors').orderBy('lastActiveAt', 'desc').limit(300).get();
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const visitorId = String(d.visitorId || docSnap.id);
+        if (!visitorId) return;
+        const fsFirst = toIsoStringSafe(d.firstSeenAt) || new Date().toISOString();
+        const fsLast = toIsoStringSafe(d.lastActiveAt) || fsFirst;
+        const existing = merged.get(visitorId);
+        const fsStatus: 'guest' | 'student' = d.viewerStatus === 'student' ? 'student' : 'guest';
+        const fsDevice: 'mobile' | 'tablet' | 'desktop' =
+          d.deviceType === 'mobile' || d.deviceType === 'tablet' ? d.deviceType : 'desktop';
+
+        if (existing) {
+          merged.set(visitorId, {
+            ...existing,
+            firstSeenAt: fsFirst < existing.firstSeenAt ? fsFirst : existing.firstSeenAt,
+            lastActiveAt: fsLast > existing.lastActiveAt ? fsLast : existing.lastActiveAt,
+            visitCount: Math.max(Number(existing.visitCount || 1), Number(d.visitCount || 1)),
+            pageViews: Math.max(Number(existing.pageViews || 1), Number(d.pageViews || 1)),
+            lastPath: fsLast >= existing.lastActiveAt ? String(d.lastPath || existing.lastPath) : existing.lastPath,
+            viewerStatus:
+              existing.viewerStatus === 'student' || fsStatus === 'student' ? 'student' : 'guest',
+            ...(d.linkedUid && !existing.linkedUid ? { linkedUid: String(d.linkedUid) } : {}),
+            ...(d.linkedStudentId && !existing.linkedStudentId
+              ? { linkedStudentId: String(d.linkedStudentId) }
+              : {}),
+            ...(d.linkedName && !existing.linkedName ? { linkedName: String(d.linkedName) } : {}),
+          });
+          return;
+        }
+
+        merged.set(visitorId, {
+          visitorId,
+          firstSeenAt: fsFirst,
+          lastActiveAt: fsLast,
+          visitCount: Math.max(1, Number(d.visitCount || 1)),
+          pageViews: Math.max(1, Number(d.pageViews || 1)),
+          lastPath: String(d.lastPath || '/'),
+          deviceType: fsDevice,
+          browser: String(d.browser || 'Browser'),
+          language: d.language === 'en' ? 'en' : 'bn',
+          viewerStatus: fsStatus,
+          ...(d.linkedUid ? { linkedUid: String(d.linkedUid) } : {}),
+          ...(d.linkedStudentId ? { linkedStudentId: String(d.linkedStudentId) } : {}),
+          ...(d.linkedName ? { linkedName: String(d.linkedName) } : {}),
+          ...(d.source ? { source: String(d.source) } : {}),
+        });
+      });
+    } catch {
+      // Best-effort Firestore merge
+    }
+
+    const visitors = Array.from(merged.values()).sort(
+      (a, b) => new Date(b.lastActiveAt || 0).getTime() - new Date(a.lastActiveAt || 0).getTime()
+    );
+    res.json({ visitors });
+  });
+
+  app.post('/api/admin/visitors/clear', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { mode = 'all', visitorId } = (req.body || {}) as {
+        mode?: 'single' | 'older_than_7d' | 'guest_only' | 'all';
+        visitorId?: string;
+      };
+      const store = loadVisitorStore();
+      const idsToDelete: string[] = [];
+      const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+
+      if (mode === 'single' && visitorId) {
+        const cleanId = String(visitorId).trim();
+        delete store[cleanId];
+        idsToDelete.push(cleanId);
+      } else if (mode === 'all') {
+        for (const id of Object.keys(store)) {
+          idsToDelete.push(id);
+          delete store[id];
+        }
+      } else if (mode === 'guest_only' || mode === 'older_than_7d') {
+        for (const [id, rec] of Object.entries(store)) {
+          const shouldRemove =
+            mode === 'guest_only'
+              ? rec.viewerStatus === 'guest'
+              : Number.isFinite(new Date(rec.lastActiveAt || rec.firstSeenAt || 0).getTime()) &&
+                new Date(rec.lastActiveAt || rec.firstSeenAt || 0).getTime() < cutoff;
+          if (shouldRemove) {
+            idsToDelete.push(id);
+            delete store[id];
+          }
+        }
+      }
+      saveVisitorStore(store);
+
+      try {
+        if (mode === 'single' && visitorId) {
+          await adminDb.collection('visitors').doc(String(visitorId).trim()).delete();
+        } else {
+          const snap = await adminDb.collection('visitors').limit(300).get();
+          if (!snap.empty) {
+            const batch = adminDb.batch();
+            let count = 0;
+            snap.docs.forEach((docSnap) => {
+              const d = docSnap.data() as Record<string, unknown>;
+              const lastIso = toIsoStringSafe(d.lastActiveAt) || toIsoStringSafe(d.firstSeenAt) || '';
+              const lastMs = lastIso ? new Date(lastIso).getTime() : 0;
+              const match =
+                mode === 'all' ||
+                (mode === 'guest_only' && d.viewerStatus !== 'student') ||
+                (mode === 'older_than_7d' && lastMs > 0 && lastMs < cutoff);
+              if (match) {
+                batch.delete(docSnap.ref);
+                count += 1;
+              }
+            });
+            if (count > 0) await batch.commit();
+          }
+        }
+      } catch {
+        // Best-effort Firestore cleanup
+      }
+
+      const visitors = Object.values(store).sort(
+        (a, b) => new Date(b.lastActiveAt || 0).getTime() - new Date(a.lastActiveAt || 0).getTime()
+      );
+      res.json({ ok: true, removedCount: idsToDelete.length, visitors });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to clear visitor logs.' });
+    }
+  });
 
   // Admin AI Auto-Fill Lesson Helper (Titles, Descriptions & Metadata Only)
   app.post('/api/admin/ai/autofill-lesson', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {

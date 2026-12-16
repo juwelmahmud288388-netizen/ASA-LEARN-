@@ -10,6 +10,7 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { ProfileOnboardingModal } from './components/ProfileOnboardingModal';
 import { StudentProfileModal } from './components/StudentProfileModal';
 import { AppProvider, useApp } from './context/AppContext';
+import { trackSiteVisit } from './lib/visitorTracker';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { ForgotPasswordPage, LoginPage, RegisterPage } from './pages/AuthPages';
 import { ClassDirectoryPage } from './pages/ClassDirectoryPage';
@@ -74,7 +75,7 @@ const RouterView: React.FC = () => {
 };
 
 const AppShell: React.FC = () => {
-  const { route, authLoading, curriculumLoading, appSettings, isBannedStudent, language, logout } = useApp();
+  const { route, authLoading, curriculumLoading, appSettings, isBannedStudent, language, userProfile, logout } = useApp();
   const [videoDone, setVideoDone] = useState(false);
   const [failsafeDone, setFailsafeDone] = useState(false);
 
@@ -112,6 +113,17 @@ const AppShell: React.FC = () => {
       canonicalLink.setAttribute('href', `${siteBase}${normalizedPath}`);
     }
   }, [cleanRoute]);
+
+  useEffect(() => {
+    if (authLoading) return;
+    if (cleanRoute === '/admin' || cleanRoute.startsWith('/admin/')) return;
+    void trackSiteVisit({
+      path: cleanRoute,
+      language,
+      student: userProfile,
+    });
+  }, [authLoading, cleanRoute, language, userProfile?.uid, userProfile?.studentId, userProfile?.fullName]);
+
   const isAdminRoute = cleanRoute === '/admin';
   const showSplash = !failsafeDone && (!videoDone || authLoading || curriculumLoading);
 

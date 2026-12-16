@@ -22,6 +22,9 @@ import type {
   SubjectItem,
   TopicItem,
   UserProfile,
+  ViewerStatus,
+  VisitorDeviceType,
+  VisitorRecord,
 } from '../types';
 
 const STUDENTS_STORAGE_KEY = 'asa_local_students_v1';
@@ -31,6 +34,7 @@ const ADMIN_AUTH_STORAGE_KEY = 'asa_local_admin_auth_v1';
 const ADMIN_SESSION_STORAGE_KEY = 'asa_local_admin_session_v1';
 const CO_ADMINS_STORAGE_KEY = 'asa_local_co_admins_v1';
 const CONTENT_OVERRIDES_KEY = 'asa_local_content_v1';
+const VISITORS_STORAGE_KEY = 'asa_local_visitors_v1';
 
 const DEFAULT_ADMIN_ACCESS_PASSWORD = 'ASA@Admin2026!';
 
@@ -1061,5 +1065,122 @@ export function localSubmitFeedback(payload: {
   list.unshift(item);
   writeJson(FEEDBACK_STORAGE_KEY, list.slice(0, 50));
   return item;
+}
+
+// ============================================================================
+// SITE VISITOR / VIEWER TRACKING FALLBACK & ADMIN CONTROLS
+// ============================================================================
+function loadVisitorsMap(): Record<string, VisitorRecord> {
+  return readJson<Record<string, VisitorRecord>>(VISITORS_STORAGE_KEY, {});
+}
+
+function saveVisitorsMap(map: Record<string, VisitorRecord>): void {
+  const entries = Object.values(map)
+    .sort((a, b) => new Date(String(b.lastActiveAt || 0)).getTime() - new Date(String(a.lastActiveAt || 0)).getTime())
+    .slice(0, 500);
+  const pruned: Record<string, VisitorRecord> = {};
+  for (const item of entries) {
+    pruned[item.visitorId] = item;
+  }
+  writeJson(VISITORS_STORAGE_KEY, pruned);
+}
+
+export function localTrackVisitor(payload: {
+  visitorId: string;
+  lastPath: string;
+  deviceType: VisitorDeviceType;
+  browser: string;
+  language: Language;
+  viewerStatus: ViewerStatus;
+  linkedUid?: string;
+  linkedStudentId?: string;
+  linkedName?: string;
+  isNewSession?: boolean;
+  isNewPage?: boolean;
+  source?: string;
+}): VisitorRecord {
+  const map = loadVisitorsMap();
+  const now = new Date().toISOString();
+  const existing = map[payload.visitorId];
+
+  if (!existing) {
+    const created: VisitorRecord = {
+      visitorId: payload.visitorId,
+      firstSeenAt: now,
+      lastActiveAt: now,
+      visitCount: 1,
+      pageViews: 1,
+      lastPath: payload.lastPath.slice(0, 240) || '/',
+      deviceType: payload.deviceType,
+      browser: payload.browser.slice(0, 80) || 'Browser',
+      language: payload.language === 'en' ? 'en' : 'bn',
+      viewerStatus: payload.viewerStatus === 'student' ? 'student' : 'guest',
+      ...(payload.linkedUid ? { linkedUid: payload.linkedUid } : {}),
+      ...(payload.linkedStudentId ? { linkedStudentId: payload.linkedStudentId } : {}),
+      ...(payload.linkedName ? { linkedName: payload.linkedName } : {}),
+      source: payload.source || 'web',
+    };
+    map[payload.visitorId] = created;
+    saveVisitorsMap(map);
+    return created;
+  }
+
+  const updated: VisitorRecord = {
+    ...existing,
+    lastActiveAt: now,
+    visitCount: Math.max(1, Number(existing.visitCount || 1)) + (payload.isNewSession ? 1 : 0),
+    pageViews: Math.max(1, Number(existing.pageViews || 1)) + (payload.isNewPage ? 1 : 0),
+    lastPath: payload.lastPath.slice(0, 240) || existing.lastPath || '/',
+    deviceType: payload.deviceType || existing.deviceType,
+    browser: (payload.browser || existing.browser || 'Browser').slice(0, 80),
+    language: payload.language === 'en' ? 'en' : 'bn',
+    viewerStatus: payload.viewerStatus === 'student' ? 'student' : 'guest',
+    ...(payload.linkedUid ? { linkedUid: payload.linkedUid } : existing.linkedUid ? { linkedUid: existing.linkedUid } : {}),
+    ...(payload.linkedStudentId
+      ? { linkedStudentId: payload.linkedStudentId }
+      : existing.linkedStudentId
+        ? { linkedStudentId: existing.linkedStudentId }
+        : {}),
+    ...(payload.linkedName ? { linkedName: payload.linkedName } : existing.linkedName ? { linkedName: existing.linkedName } : {}),
+  };
+  map[payload.visitorId] = updated;
+  saveVisitorsMap(map);
+  return updated;
+}
+
+export function localAdminListVisitors(): VisitorRecord[] {
+  const map = loadVisitorsMap();
+  return Object.values(map).sort(
+    (a, b) => new Date(String(b.lastActiveAt || 0)).getTime() - new Date(String(a.lastActiveAt || 0)).getTime()
+  );
+}
+
+export function localAdminClearVisitors(
+  mode: 'single' | 'older_than_7d' | 'guest_only' | 'all',
+  visitorId?: string
+): VisitorRecord[] {
+  const map = loadVisitorsMap();
+  if (mode === 'all') {
+    writeJson(VISITORS_STORAGE_KEY, {});
+    return [];
+  }
+  if (mode === 'single' && visitorId) {
+    delete map[visitorId];
+    saveVisitorsMap(map);
+    return localAdminListVisitors();
+  }
+  const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  for (const [id, rec] of Object.entries(map)) {
+    if (mode === 'guest_only' && rec.viewerStatus === 'guest') {
+      delete map[id];
+    } else if (mode === 'older_than_7d') {
+      const ts = new Date(String(rec.lastActiveAt || rec.firstSeenAt || 0)).getTime();
+      if (Number.isFinite(ts) && ts < cutoff) {
+        delete map[id];
+      }
+    }
+  }
+  saveVisitorsMap(map);
+  return localAdminListVisitors();
 }
 
